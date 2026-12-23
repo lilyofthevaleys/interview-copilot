@@ -283,6 +283,10 @@ function chatHistory(maxItems = 6) {
     .join("\n\n");
 }
 
+// Hints are only shown when Claude decides the turn was a question. It replies
+// with exactly NONE otherwise, and that card is never shown.
+const NOT_A_QUESTION = /^\s*NONE\b/;
+
 async function runLiveItem(kind, prompt) {
   const profile = await loadProfile();
   if (!hasProfile(profile)) {
@@ -297,13 +301,22 @@ async function runLiveItem(kind, prompt) {
   const item = { id: crypto.randomUUID(), kind, prompt, text: "", done: false, at: Date.now() };
   const instructions =
     kind === "hint"
-      ? P.liveAssist({ transcript: transcriptText() })
+      ? P.liveAssist({ transcript: transcriptText(), turn: prompt })
       : P.liveChat({ transcript: transcriptText(), history: chatHistory(), message: prompt });
-  live.items.push(item);
-  if (live.items.length > 60) live.items.shift();
-  broadcast({ type: "item", item });
+  // Chats show up at once; hints only after Claude has started an actual answer.
+  let shown = kind === "chat";
+  const show = () => {
+    if (!shown) {
+      shown = true;
+      live.items.push(item);
+      if (live.items.length > 60) live.items.shift();
+    }
+    broadcast({ type: "item", item });
+  };
+  if (shown) show();
 
   let lastSent = 0;
+  let skipped = false;
   try {
     await runClaude({
       model: LIVE_MODEL,
@@ -314,19 +327,29 @@ async function runLiveItem(kind, prompt) {
       signal: ac.signal,
       onText: (full) => {
         item.text = full;
+        if (!shown) {
+          if (NOT_A_QUESTION.test(full)) {
+            skipped = true;
+            ac.abort(); // not a question: stop generating, show nothing
+            return;
+          }
+          if (full.trim().length < 6) return; // too early to tell
+        }
         const now = Date.now();
-        if (now - lastSent > 80) {
+        if (!shown || now - lastSent > 80) {
           lastSent = now;
-          broadcast({ type: "item", item });
+          show();
         }
       },
     });
   } catch (err) {
-    item.error = ac.signal.aborted ? "Skipped: a newer question came in." : errorMessage(err);
+    if (!skipped) item.error = ac.signal.aborted ? "Skipped: a newer question came in." : errorMessage(err);
   }
-  item.done = true;
   if (live.hintAbort === ac) live.hintAbort = null;
-  broadcast({ type: "item", item });
+  if (skipped || NOT_A_QUESTION.test(item.text)) return;
+  if (!shown && ac.signal.aborted) return; // superseded before it ever showed
+  item.done = true;
+  show();
 }
 
 function handleLive(ws) {
@@ -354,7 +377,7 @@ function handleLive(ws) {
         broadcast({ type: "interim", speaker: String(msg.speaker || "Room").slice(0, 40), text: String(msg.text ?? "").slice(0, 2000) }, ws);
         break;
       case "assist":
-        runLiveItem("hint", "");
+        runLiveItem("hint", String(msg.turn ?? "").trim().slice(0, 2000));
         break;
       case "ask": {
         const text = String(msg.text ?? "").trim().slice(0, 4000);

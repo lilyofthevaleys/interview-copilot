@@ -74,20 +74,24 @@ export const LIVE_SYSTEM_SUFFIX = `
 
 You are in LIVE mode during a real interview. The candidate glances at your output for a few seconds while the interviewer is waiting, so be brief and scannable.`;
 
-export function liveAssist({ transcript }) {
-  return `Interview transcript so far (most recent at the bottom; speaker labels and words may be imperfect because it is automatic speech recognition):
+export function liveAssist({ transcript, turn }) {
+  return `Interview transcript so far (automatic speech recognition of the other side of the call, most recent at the bottom; words may be imperfect):
 """
 ${transcript || "(nothing transcribed yet)"}
 """
 
-Look at what the interviewer said most recently and help me answer it.
+What they just said:
+"""
+${turn || "(see the end of the transcript)"}
+"""
 
-If it is a question or a request (even without a question mark), respond in exactly this Markdown shape:
-**Q:** what they are really asking, in one line
-**Say:** a natural first-person answer I could say out loud, 2-4 sentences, built only from my real CV
-- 2-3 short bullets of extra true points or a story to bring in if they want more
+Decide whether what they just said asks me something I should answer: a question, or a request such as "tell me about…", "walk me through…", "describe…", even without a question mark.
 
-If the latest thing they said is not a question (small talk, they are explaining the role, they are still mid-thought), reply with one short line suggesting what to listen for or say, nothing more.`;
+If it does NOT (small talk I can handle myself, them explaining the role or the company, a statement, an unfinished thought, or audio that isn't the interview, like a video playing), reply with exactly: NONE
+
+If it does, reply in exactly this Markdown shape and nothing else:
+**Answer:** a natural first-person answer I can say out loud right now, 2-4 sentences, built only from my real CV. For a factual or technical question, give the correct answer directly.
+- 1-3 short bullets of extra true points or a story to add if they want more`;
 }
 
 export const CHAT_SYSTEM_SUFFIX = `

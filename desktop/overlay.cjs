@@ -4,12 +4,13 @@
 // (including full-screen video) and shows the same copilot panel as the web
 // app: automatic answers from the live session plus a Claude chat box.
 //
-//   npm run overlay
+//   npm run overlay      (goes through desktop/launch.cjs)
 //
-// It reuses a server that is already running, or starts one itself.
+// It starts listening to your Mac's audio by itself and answers the
+// interviewer's questions automatically. It reuses a server that is already running, or starts one itself.
 // This is an ordinary visible window: it does NOT hide from screen sharing.
 
-const { app, BrowserWindow, globalShortcut, screen, Tray, Menu, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, globalShortcut, screen, Tray, Menu, nativeImage, shell, session } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -24,6 +25,10 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const IDLE_OPACITY = Math.min(1, Math.max(0.2, Number(process.env.OVERLAY_OPACITY ?? 0.6)));
 const TOGGLE_KEY = process.env.OVERLAY_SHORTCUT || "CommandOrControl+Shift+Space";
 const ASSIST_KEY = process.env.OVERLAY_ASSIST_SHORTCUT || "CommandOrControl+Shift+A";
+
+// launch.cjs passes the Node binary that ran `npm`, because apps started through
+// macOS LaunchServices get a minimal PATH without nvm's node.
+const NODE_BINARY = (process.argv.find((a) => a.startsWith("--node-binary=")) || "").slice(14) || process.env.NODE_BINARY || "node";
 
 let token = process.env.ACCESS_TOKEN || "";
 let serverProc = null;
@@ -48,7 +53,7 @@ async function ensureServer() {
   if (!token && process.env.HOST && !["127.0.0.1", "localhost"].includes(process.env.HOST)) {
     token = crypto.randomBytes(12).toString("base64url");
   }
-  serverProc = spawn(process.env.NODE_BINARY || "node", [path.join(root, "server.js")], {
+  serverProc = spawn(NODE_BINARY, [path.join(root, "server.js")], {
     cwd: root,
     env: { ...process.env, ACCESS_TOKEN: token },
     stdio: "inherit",
@@ -59,6 +64,22 @@ async function ensureServer() {
     if ((await serverUp()) === 200) return;
   }
   throw new Error("The server didn't start. Run `npm start` in another terminal and check its output.");
+}
+
+/**
+ * The page asks for "display media" to listen to the call. Grant it straight
+ * away with system audio (loopback): everything you hear, i.e. the other side of
+ * the call. Your own microphone is not part of it. No share picker, no clicks.
+ */
+function grantSystemAudio() {
+  // Audio only: no screen video, so macOS never asks for Screen Recording,
+  // only for "System Audio Recording".
+  // Chromium insists on a video source, so hand it the overlay's own page (which
+  // needs no permission); the page drops that video track straight away.
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    if (!request.frame) return callback(null);
+    callback({ video: request.frame, audio: "loopback" });
+  });
 }
 
 function createWindow() {
@@ -89,6 +110,11 @@ function createWindow() {
   const q = new URLSearchParams({ view: "float", overlay: "1" });
   if (token) q.set("t", token);
   win.loadURL(`${BASE}/?${q}#live`);
+
+  // Page errors and notes go to data/overlay.log, for troubleshooting.
+  win.webContents.on("console-message", (e) => {
+    if (e.level === "error" || e.level === "warning" || String(e.message).startsWith("[copilot]")) console.log(`page: ${e.message}`);
+  });
 
   // Links in answers open in the normal browser, not inside the overlay.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -164,10 +190,11 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  grantSystemAudio();
   createWindow();
   buildTray();
   if (!globalShortcut.register(TOGGLE_KEY, toggle)) console.warn(`Shortcut ${TOGGLE_KEY} is taken by another app. Set OVERLAY_SHORTCUT in .env.`);
-  globalShortcut.register(ASSIST_KEY, () => win?.webContents.executeJavaScript(`document.getElementById("assistBtn")?.click()`).catch(() => {}));
+  globalShortcut.register(ASSIST_KEY, () => win?.webContents.executeJavaScript(`window.copilotAssist?.()`).catch(() => {}));
   console.log(`Overlay ready. ${TOGGLE_KEY} shows/hides it, ${ASSIST_KEY} answers what the interviewer just asked.`);
 });
 

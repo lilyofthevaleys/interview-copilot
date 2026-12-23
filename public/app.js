@@ -328,7 +328,8 @@ const copilotEl = $("copilot");
 const feedEl = $("feed");
 const askInput = $("askInput");
 const liveConn = $("liveConn");
-const listenBadge = $("listenBadge");
+const listenBtn = $("listenBtn");
+const nowEl = $("nowHearing");
 const autoBox = $("liveAuto");
 
 const live = { ws: null, segments: [], items: new Map(), order: [], interim: {} };
@@ -382,6 +383,18 @@ function renderTranscript() {
   for (const s of live.segments.slice(-300)) el.appendChild(segEl(s.speaker, s.text));
   for (const [speaker, text] of Object.entries(live.interim)) if (text) el.appendChild(segEl(speaker, text, true));
   if (nearBottom) el.scrollTop = el.scrollHeight;
+  // One-line "now hearing" strip in the copilot panel (and the overlay).
+  const interim = live.interim.Interviewer || live.interim.Room;
+  const last = [...live.segments].reverse().find((s) => s.speaker !== "You");
+  const line = interim || last?.text || "";
+  nowEl.hidden = !line;
+  nowEl.innerHTML = "";
+  if (line) {
+    const b = nowEl.ownerDocument.createElement("b");
+    b.textContent = interim ? "● " : "";
+    nowEl.append(b, nowEl.ownerDocument.createTextNode(line));
+    nowEl.title = line;
+  }
 }
 
 function segEl(speaker, text, interim = false) {
@@ -400,8 +413,8 @@ function renderFeed(scrollToEnd = false) {
   feedEl.innerHTML = "";
   if (!live.order.length) {
     feedEl.innerHTML = FLOAT
-      ? `<p class="muted">Ask Claude anything below. Answers have a Copy button.<br><br>For an interview, start <b>🖥 Listen to call</b> in the browser tab (Live). Answers to the interviewer's questions then appear here by themselves.</p>`
-      : `<p class="muted">Click <b>🖥 Listen to call</b> and pick the meeting tab. When the interviewer finishes a question, an answer appears here by itself.<br><br>You can also type anything to Claude below, and copy any answer with one click.</p>`;
+      ? `<p class="muted">Listening to your Mac's audio. When someone on the call asks a question, the answer appears here by itself.<br><br>You can also type anything to Claude below. Every answer has a Copy button.</p>`
+      : `<p class="muted">Click <b>🎧 Listen</b> and pick the meeting tab (tick "Share tab audio"). When the interviewer asks a question, the answer appears here by itself.<br><br>Or use the desktop overlay (<code>npm run overlay</code>), which listens without any clicks.</p>`;
     return;
   }
   const ids = live.order.slice(-40);
@@ -413,7 +426,7 @@ function renderFeed(scrollToEnd = false) {
     const label = doc.createElement("div");
     label.className = "label";
     const name = doc.createElement("span");
-    name.textContent = it.kind === "hint" ? "⚡ Answer to the interviewer" : "💬 Claude";
+    name.textContent = it.kind === "hint" ? "⚡ Answer" : "💬 Claude";
     const copy = doc.createElement("button");
     copy.type = "button";
     copy.className = "ghost copy";
@@ -423,6 +436,12 @@ function renderFeed(scrollToEnd = false) {
     label.append(name, copy);
     card.appendChild(label);
 
+    if (it.kind === "hint" && it.prompt) {
+      const heard = doc.createElement("div");
+      heard.className = "heard";
+      heard.textContent = `“${it.prompt.length > 160 ? "…" + it.prompt.slice(-160) : it.prompt}”`;
+      card.appendChild(heard);
+    }
     if (it.kind === "chat") {
       const you = doc.createElement("div");
       you.className = "you";
@@ -446,7 +465,7 @@ function renderFeed(scrollToEnd = false) {
 
 /** For automatic answers, "Copy" takes the ready-to-say answer; fall back to everything. */
 function sayLine(text) {
-  const m = text.match(/\*\*Say:\*\*\s*([\s\S]*?)(?:\n\s*[-*]\s|\n\s*\n|$)/);
+  const m = text.match(/\*\*(?:Answer|Say):\*\*\s*([\s\S]*?)(?:\n\s*[-*]\s|\n\s*\n|$)/);
   return (m ? m[1] : text).replace(/\*\*/g, "").trim();
 }
 
@@ -469,11 +488,11 @@ async function copyText(btn, text) {
 
 function requestAssist() {
   clearTimeout(autoTimer);
+  const turn = theirTurn.trim();
   theirTurn = "";
-  liveSend({ type: "assist" });
+  liveSend({ type: "assist", turn });
 }
-
-$("assistBtn").addEventListener("click", requestAssist);
+window.copilotAssist = requestAssist; // the overlay's ⌘⇧A shortcut
 
 function sendAsk() {
   const text = askInput.value.trim();
@@ -525,7 +544,9 @@ $("liveMic").addEventListener("click", () => {
   updateLiveStatus();
 });
 
-$("liveCall").addEventListener("click", async () => {
+listenBtn.addEventListener("click", () => toggleListening());
+
+async function toggleListening() {
   if (callCapture) return stopCall();
   // Re-read config: local Whisper takes a few seconds to load after the server starts.
   window.copilotConfig = await api("/api/config").catch(() => window.copilotConfig);
@@ -536,6 +557,7 @@ $("liveCall").addEventListener("click", async () => {
   try {
     // Pick the meeting tab (or the whole screen) and tick "Share audio".
     const media = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    console.log(`[copilot] capture: ${media.getAudioTracks().length} audio track(s), state ${media.getAudioTracks()[0]?.readyState}`);
     media.getVideoTracks().forEach((t) => t.stop());
     const audio = media.getAudioTracks();
     if (!audio.length) {
@@ -552,12 +574,22 @@ $("liveCall").addEventListener("click", async () => {
       },
     };
     audio[0].addEventListener("ended", stopCall);
-    $("liveCall").classList.add("on");
     updateLiveStatus();
   } catch (err) {
-    if (err.name !== "NotAllowedError") toast(err.message, true);
+    console.log(`[copilot] listen failed: ${err.name}: ${err.message}`);
+    if (err.name !== "NotAllowedError") showError(err.message);
   }
-});
+}
+
+/** Errors must be visible in the overlay too, where the page toast is hidden. */
+function showError(text) {
+  toast(text, true);
+  if (FLOAT) {
+    nowEl.hidden = false;
+    nowEl.textContent = "⚠ " + text;
+    nowEl.title = text;
+  }
+}
 
 function startDeepgram(audio) {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
@@ -636,6 +668,7 @@ async function startLocalWhisper(audio) {
         if (!res.ok) throw new Error(json.error || res.statusText);
         liveSend({ type: "interim", speaker: "Interviewer", text: "" });
         if (json.text) onFinalSegment("Interviewer", json.text);
+        if (OVERLAY) console.log(`[copilot] heard: ${json.text || "(nothing)"}`);
       } catch (err) {
         toast(err.message, true);
       }
@@ -718,7 +751,6 @@ function stopCall() {
   const capture = callCapture;
   callCapture = null;
   capture.stop();
-  $("liveCall").classList.remove("on");
   updateLiveStatus();
 }
 
@@ -727,7 +759,8 @@ function updateLiveStatus() {
   if (liveRec?.active) parts.push(callCapture ? "mic = You" : "mic listening");
   if (callCapture) parts.push(`call audio = Interviewer (${callCapture.engine === "whisper" ? "local Whisper" : "Deepgram"})`);
   $("liveStatus").textContent = parts.join(" · ");
-  listenBadge.hidden = !(callCapture || liveRec?.active);
+  listenBtn.textContent = callCapture ? "🎧 Listening" : "🎧 Listen";
+  listenBtn.classList.toggle("on", Boolean(callCapture));
 }
 
 $("liveClear").addEventListener("click", () => {
@@ -822,4 +855,5 @@ loadSetup();
 connectLive();
 renderFeed(true);
 renderMock();
+if (OVERLAY) setTimeout(() => toggleListening(), 600); // overlay: listen right away, no clicks
 showTab(FLOAT ? "live" : location.hash.slice(1) || "setup");

@@ -107,8 +107,7 @@
     <!-- LIVE -->
     <section id="tab-live" class="tab">
       <div class="live-toolbar row">
-        <button id="liveCall" class="ghost">🖥 Listen to call</button>
-        <button id="liveMic" class="ghost">🎤 Mic</button>
+                <button id="liveMic" class="ghost">🎤 Mic</button>
         <button id="livePop" class="primary">⧉ Pop out</button>
         <button id="liveToDebrief" class="ghost">→ Debrief</button>
         <button id="liveClear" class="ghost danger">Clear</button>
@@ -120,16 +119,17 @@
           <div class="copilot-head row spread">
             <strong>Copilot</strong>
             <div class="row">
-              <span id="listenBadge" class="badge" hidden>● listening</span>
-              <label class="check small" title="Answer automatically whenever the interviewer finishes speaking"><input type="checkbox" id="liveAuto" checked /> Auto-answer</label>
+              <button type="button" id="listenBtn" class="ghost small" title="Listen to the call and answer the interviewer's questions automatically">🎧 Listen</button>
+              <label class="check small" title="Answer the interviewer's questions automatically"><input type="checkbox" id="liveAuto" checked /> Auto</label>
               <span id="liveConn" class="dot" title="connection"></span>
             </div>
           </div>
+          <div id="nowHearing" class="now" hidden></div>
           <div id="feed" class="feed"></div>
           <form id="askForm" class="ask">
             <textarea id="askInput" rows="2" placeholder="Ask Claude anything… (Enter to send, Shift+Enter for a new line)"></textarea>
             <div class="row spread">
-              <button type="button" id="assistBtn" class="ghost small" title="Shortcut: Space">⚡ Answer what they just asked</button>
+              <span class="muted small">Questions from the call are answered automatically.</span>
               <button type="submit" class="primary small">Send</button>
             </div>
           </form>

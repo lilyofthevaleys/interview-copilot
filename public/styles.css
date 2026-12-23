@@ -104,6 +104,9 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 }
 .copilot-head { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .badge { color: var(--ok); font-size: 0.8rem; }
+.now { font-size: 0.85rem; color: var(--muted); padding: 6px 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now b { color: var(--ok); font-weight: 600; }
+.item .heard { color: var(--muted); font-size: 0.85rem; font-style: italic; margin-bottom: 6px; }
 .feed { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 10px 2px; min-height: 0; }
 .item { background: var(--panel2); border-radius: var(--radius); padding: 10px 12px; position: relative; }
 .item.latest { border: 1px solid var(--accent); }

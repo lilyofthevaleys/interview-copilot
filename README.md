@@ -45,16 +45,16 @@ Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
   set `DEEPGRAM_API_KEY`. In the share picker choose the meeting tab and tick
   **Share tab audio**. Desktop Chrome/Edge only. With both on, mic = "You" and
   call = "Interviewer".
-- **Auto-answer** (on by default): whenever the interviewer finishes speaking,
-  an answer appears by itself: what they're asking, a 2-4 sentence answer you
-  can say, and extra points. Nothing to type. With mic only it reacts to things
-  that sound like questions, since it can't tell voices apart.
+- **Auto** (on by default): whenever the interviewer finishes speaking and it
+  was a question, an answer appears by itself: a 2-4 sentence answer you can
+  say, plus extra points. Statements and small talk are skipped. Nothing to
+  click.
 - **Chat**: type anything to Claude in the box at the bottom ("make that
   shorter", "write a one-line intro I can paste in chat", "what's a good
   question to ask them?"). It sees the transcript and your CV.
 - **Copy**: every card has a Copy button. On auto answers it copies just the
   ready-to-say answer.
-- **⚡ Answer what they just asked** (or **Space**): trigger an answer by hand.
+- **Space**: force an answer to whatever was just said.
 - **⧉ Pop out**: moves the whole copilot (answers, chat, copy) into a small
   floating window that stays on top of your other windows, so you never switch
   tabs. Chrome/Edge (Document Picture-in-Picture); other browsers get a normal
@@ -63,28 +63,37 @@ Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
 Live hints use `LIVE_MODEL` (defaults to `MODEL`) at low effort. Set
 `LIVE_MODEL=claude-sonnet-5-5` or `claude-haiku-5-5` for faster, cheaper hints.
 
-## Desktop overlay (floats over every app)
+## Desktop overlay (floats over every app, hands-free)
 
 A small window that stays on top of everything, including full-screen YouTube
-or your meeting app, and fades when the mouse isn't over it. It's the same
-copilot panel: automatic answers from the live session plus a Claude chat box
-with Copy buttons, so you never switch windows.
+or your meeting app, and fades when the mouse isn't over it.
 
 ```bash
 npm run overlay
 ```
 
+- **Hands-free:** it starts listening to your Mac's audio as soon as it opens
+  (what you hear, i.e. the other side of the call; your own mic isn't
+  included), transcribes it locally with Whisper, and when someone asks a
+  question, a ready-to-say answer appears by itself. Non-questions are skipped.
+  No buttons, no share picker.
+- **First run:** macOS asks to allow **System Audio Recording**. Click Allow.
+  It never asks for Screen Recording.
+- It hears *all* audio, so a YouTube video counts too. Click **🎧 Listening**
+  to pause, or untick **Auto**.
 - **⌘⇧Space**: show/hide it and jump into the chat box, from any app.
-- **⌘⇧A**: answer what the interviewer just asked.
+- **⌘⇧A**: force an answer to whatever was just said.
 - Drag it by the "Copilot" header; resize from the edges.
 - **IC** in the menu bar: change how see-through it is, open the full app, quit.
-- It uses the server if one is running, or starts one itself. Listening to a
-  call still runs in the browser tab (Live → Listen to call); answers show up
-  in the overlay.
+- It uses the server if one is running, or starts one itself. Logs go to
+  `data/overlay.log`.
 - Settings in `.env`: `OVERLAY_OPACITY` (0.2-1, default 0.6),
   `OVERLAY_SHORTCUT`, `OVERLAY_ASSIST_SHORTCUT`.
 
-It is a normal window: it shows up if you share your whole screen.
+macOS 14.2 or later. On first launch the script adds the audio permission
+description to the local Electron app and re-signs it ad hoc; that's why it
+launches through `open`. It is a normal window: it shows up if you share your
+whole screen.
 
 ## Local Whisper (free call-audio transcription)
 
