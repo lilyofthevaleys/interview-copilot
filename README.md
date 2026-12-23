@@ -63,6 +63,29 @@ Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
 Live hints use `LIVE_MODEL` (defaults to `MODEL`) at low effort. Set
 `LIVE_MODEL=claude-sonnet-5-5` or `claude-haiku-5-5` for faster, cheaper hints.
 
+## Desktop overlay (floats over every app)
+
+A small window that stays on top of everything, including full-screen YouTube
+or your meeting app, and fades when the mouse isn't over it. It's the same
+copilot panel: automatic answers from the live session plus a Claude chat box
+with Copy buttons, so you never switch windows.
+
+```bash
+npm run overlay
+```
+
+- **⌘⇧Space**: show/hide it and jump into the chat box, from any app.
+- **⌘⇧A**: answer what the interviewer just asked.
+- Drag it by the "Copilot" header; resize from the edges.
+- **IC** in the menu bar: change how see-through it is, open the full app, quit.
+- It uses the server if one is running, or starts one itself. Listening to a
+  call still runs in the browser tab (Live → Listen to call); answers show up
+  in the overlay.
+- Settings in `.env`: `OVERLAY_OPACITY` (0.2-1, default 0.6),
+  `OVERLAY_SHORTCUT`, `OVERLAY_ASSIST_SHORTCUT`.
+
+It is a normal window: it shows up if you share your whole screen.
+
 ## Local Whisper (free call-audio transcription)
 
 The server starts [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for you
@@ -133,6 +156,7 @@ declined request is retried on another model instead of failing.
 server.js         Express server, Claude calls, live-session hub, Deepgram relay
 src/prompts.js    All prompt text, tune it here
 public/           index.html, app.js, styles.css (no build step)
+desktop/          overlay.cjs, the always-on-top Electron overlay
 ```
 
 ## License

@@ -10,7 +10,8 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
-    "dev": "node --watch --env-file-if-exists=.env server.js"
+    "dev": "node --watch --env-file-if-exists=.env server.js",
+    "overlay": "electron desktop/overlay.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
@@ -18,5 +19,8 @@
     "express": "^5.3.0",
     "marked": "^18.4.4",
     "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
   }
 }

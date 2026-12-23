@@ -133,6 +133,10 @@ body.float .live-grid { display: block; }
 body.float .copilot { height: 100vh; border: 0; border-radius: 0; padding: 8px 10px; }
 body.float .item .body { font-size: 0.98rem; }
 
+/* Desktop overlay (Electron, frameless): drag it by the header */
+body.overlay .copilot-head { -webkit-app-region: drag; cursor: grab; user-select: none; }
+body.overlay .copilot-head label, body.overlay .copilot-head button, body.overlay .copilot-head input { -webkit-app-region: no-drag; }
+
 /* Phone */
 @media (max-width: 760px) {
   body { font-size: 16px; }

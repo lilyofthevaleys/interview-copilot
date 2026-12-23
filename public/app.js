@@ -15,6 +15,7 @@ if (params.get("t")) {
 }
 const TOKEN = localStorage.getItem("copilot.token") || "";
 const FLOAT = params.get("view") === "float";
+const OVERLAY = params.get("overlay") === "1"; // inside the desktop overlay app
 
 function toast(text, isError = false) {
   const el = $("toast");
@@ -398,7 +399,9 @@ function renderFeed(scrollToEnd = false) {
   const nearBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 120;
   feedEl.innerHTML = "";
   if (!live.order.length) {
-    feedEl.innerHTML = `<p class="muted">Click <b>🖥 Listen to call</b> and pick the meeting tab. When the interviewer finishes a question, an answer appears here by itself.<br><br>You can also type anything to Claude below, and copy any answer with one click.</p>`;
+    feedEl.innerHTML = FLOAT
+      ? `<p class="muted">Ask Claude anything below. Answers have a Copy button.<br><br>For an interview, start <b>🖥 Listen to call</b> in the browser tab (Live). Answers to the interviewer's questions then appear here by themselves.</p>`
+      : `<p class="muted">Click <b>🖥 Listen to call</b> and pick the meeting tab. When the interviewer finishes a question, an answer appears here by itself.<br><br>You can also type anything to Claude below, and copy any answer with one click.</p>`;
     return;
   }
   const ids = live.order.slice(-40);
@@ -814,6 +817,7 @@ $("runDebrief").addEventListener("click", async () => {
 // ---------- boot ----------
 
 if (FLOAT) document.body.classList.add("float");
+if (OVERLAY) document.body.classList.add("overlay");
 loadSetup();
 connectLive();
 renderFeed(true);
