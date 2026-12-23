@@ -1,0 +1,393 @@
+// Interview Copilot: local server.
+// Serves the web UI, talks to the Claude API, keeps the live-session state that
+// every connected device (laptop, phone, pop-out window) shares, and optionally
+// relays call audio to Deepgram for transcription.
+
+import express from "express";
+import http from "node:http";
+import https from "node:https";
+import os from "node:os";
+import crypto from "node:crypto";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Anthropic from "@anthropic-ai/sdk";
+import { WebSocketServer, WebSocket } from "ws";
+import * as P from "./src/prompts.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.join(here, "data");
+const PROFILE_PATH = path.join(DATA_DIR, "profile.json");
+
+const PORT = Number(process.env.PORT ?? 3737);
+// 127.0.0.1 keeps the app on this machine only. Set HOST=0.0.0.0 to reach it from your phone.
+const HOST = process.env.HOST ?? "127.0.0.1";
+const LAN = HOST !== "127.0.0.1" && HOST !== "localhost";
+const MODEL = process.env.MODEL ?? "claude-opus-5-5";
+const LIVE_MODEL = process.env.LIVE_MODEL ?? MODEL;
+const DEEPGRAM_API_KEY = process.env.DEEPGRAM_API_KEY ?? "";
+// The app spends your API credits, so anything reachable over the network needs a token.
+const ACCESS_TOKEN = process.env.ACCESS_TOKEN || (LAN ? crypto.randomBytes(12).toString("base64url") : "");
+
+const client = new Anthropic();
+
+// ---------- helpers ----------
+
+async function loadProfile() {
+  try {
+    return JSON.parse(await readFile(PROFILE_PATH, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+async function saveProfile(profile) {
+  await mkdir(DATA_DIR, { recursive: true });
+  await writeFile(PROFILE_PATH, JSON.stringify(profile, null, 2));
+}
+
+function hasProfile(p) {
+  return Boolean(p.cvText?.trim() || p.cvPdfBase64 || p.jd?.trim());
+}
+
+/** CV + job description as content blocks, with a cache breakpoint so repeated calls are cheap. */
+function contextBlocks(profile) {
+  const blocks = [];
+  if (profile.cvPdfBase64) {
+    blocks.push({
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf", data: profile.cvPdfBase64 },
+      title: profile.cvPdfName || "Candidate CV",
+    });
+  }
+  blocks.push({ type: "text", text: P.contextText(profile), cache_control: { type: "ephemeral" } });
+  return blocks;
+}
+
+/** Server-side refusal fallback is only offered on some models (not Haiku). */
+function fallbackParams(model) {
+  return /^claude-(opus-5|fable-5|sonnet-5-5|mythos-5)/.test(model)
+    ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }
+    : {};
+}
+
+/**
+ * Stream one Claude response. Calls onText(fullTextSoFar) as text arrives.
+ * Resolves with the full text; rejects on API errors or a refusal.
+ */
+async function runClaude({ model = MODEL, system = P.SYSTEM, messages, effort = "medium", maxTokens = 16000, signal, onText }) {
+  const stream = client.beta.messages.stream(
+    { model, max_tokens: maxTokens, system, messages, output_config: { effort }, ...fallbackParams(model) },
+    { signal },
+  );
+  let full = "";
+  for await (const event of stream) {
+    if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+      full += event.delta.text;
+      onText?.(full);
+    }
+  }
+  const final = await stream.finalMessage();
+  if (final.stop_reason === "refusal") throw new Error("Claude declined this request.");
+  if (final.stop_reason === "max_tokens") full += "\n\n_(cut off: response hit the length limit)_";
+  return full;
+}
+
+/** Pipe a runClaude call into a Server-Sent Events response. */
+async function sse(req, res, opts) {
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const ac = new AbortController();
+  res.on("close", () => ac.abort());
+  let sent = 0;
+  try {
+    await runClaude({
+      ...opts,
+      signal: ac.signal,
+      onText: (full) => {
+        send("text", full.slice(sent));
+        sent = full.length;
+      },
+    });
+    send("done", {});
+  } catch (err) {
+    if (!ac.signal.aborted) send("error", errorMessage(err));
+  }
+  res.end();
+}
+
+function errorMessage(err) {
+  if (err instanceof Anthropic.AuthenticationError) return "Claude API key missing or invalid. Set ANTHROPIC_API_KEY in .env (or run `ant auth login`).";
+  if (err instanceof Anthropic.RateLimitError) return "Rate limited by the Claude API. Wait a moment and retry.";
+  if (err instanceof Anthropic.APIError) return `Claude API error ${err.status ?? ""}: ${err.message}`;
+  return err?.message || String(err);
+}
+
+// ---------- HTTP app ----------
+
+const app = express();
+app.use(express.json({ limit: "25mb" }));
+
+function tokenOk(token) {
+  if (!ACCESS_TOKEN) return true;
+  const a = Buffer.from(String(token ?? ""));
+  const b = Buffer.from(ACCESS_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+app.use("/api", (req, res, next) => {
+  if (tokenOk(req.get("x-access-token"))) return next();
+  res.status(401).json({ error: "Missing or wrong access token. Open the link the server printed (it ends in ?t=...)." });
+});
+
+app.use(express.static(path.join(here, "public")));
+app.use("/vendor/marked.esm.js", (req, res) => res.sendFile(path.join(here, "node_modules/marked/lib/marked.esm.js")));
+app.use("/vendor/purify.es.mjs", (req, res) => res.sendFile(path.join(here, "node_modules/dompurify/dist/purify.es.mjs")));
+
+app.get("/api/config", (req, res) => {
+  res.json({ model: MODEL, liveModel: LIVE_MODEL, deepgram: Boolean(DEEPGRAM_API_KEY) });
+});
+
+app.get("/api/profile", async (req, res) => {
+  const { cvPdfBase64, ...rest } = await loadProfile();
+  res.json({ ...rest, hasPdf: Boolean(cvPdfBase64) });
+});
+
+app.post("/api/profile", async (req, res) => {
+  const current = await loadProfile();
+  const { company, role, jd, cvText, notes, cvPdfBase64, cvPdfName, removePdf } = req.body ?? {};
+  const next = { ...current, company, role, jd, cvText, notes };
+  if (cvPdfBase64) Object.assign(next, { cvPdfBase64, cvPdfName });
+  if (removePdf) {
+    delete next.cvPdfBase64;
+    delete next.cvPdfName;
+  }
+  await saveProfile(next);
+  res.json({ ok: true });
+});
+
+async function requireProfile(res) {
+  const profile = await loadProfile();
+  if (!hasProfile(profile)) {
+    res.status(400).json({ error: "Add your CV and the job description in Setup first." });
+    return null;
+  }
+  return profile;
+}
+
+app.post("/api/prep", async (req, res) => {
+  const profile = await requireProfile(res);
+  if (!profile) return;
+  await sse(req, res, {
+    messages: [{ role: "user", content: [...contextBlocks(profile), { type: "text", text: P.PREP }] }],
+    effort: "high",
+    maxTokens: 32000,
+  });
+});
+
+// Mock interview. turns: [{ role: "interviewer" | "candidate", text }]
+app.post("/api/mock", async (req, res) => {
+  const profile = await requireProfile(res);
+  if (!profile) return;
+  const { turns = [], settings = {}, phase = "next" } = req.body ?? {};
+  const messages = [{ role: "user", content: [...contextBlocks(profile), { type: "text", text: P.mockInterviewer(settings) }] }];
+  for (const t of turns) {
+    if (!t?.text?.trim()) continue;
+    messages.push({ role: t.role === "interviewer" ? "assistant" : "user", content: t.text });
+  }
+  if (phase === "feedback") {
+    messages.push({ role: "user", content: P.MOCK_FEEDBACK });
+  } else if (messages.at(-1).role === "assistant") {
+    return res.status(400).json({ error: "Answer the current question before asking for the next one." });
+  }
+  await sse(req, res, {
+    messages,
+    effort: phase === "feedback" ? "medium" : "low",
+    maxTokens: phase === "feedback" ? 16000 : 4000,
+  });
+});
+
+app.post("/api/debrief", async (req, res) => {
+  const profile = await requireProfile(res);
+  if (!profile) return;
+  const { transcript = "", notes = "" } = req.body ?? {};
+  if (!transcript.trim() && !notes.trim()) return res.status(400).json({ error: "Paste a transcript or some notes first." });
+  const body = `${P.DEBRIEF}\n\n# Transcript\n${transcript || "(none)"}\n\n# My notes\n${notes || "(none)"}`;
+  await sse(req, res, {
+    messages: [{ role: "user", content: [...contextBlocks(profile), { type: "text", text: body }] }],
+    effort: "medium",
+  });
+});
+
+// ---------- live session (shared by every device) ----------
+
+const live = {
+  segments: [], // { id, speaker, text, at }
+  assists: [], // { id, question, text, done, error, at }
+  inflight: null, // AbortController of the running assist
+};
+const liveClients = new Set();
+
+function broadcast(msg, except) {
+  const data = JSON.stringify(msg);
+  for (const ws of liveClients) if (ws !== except && ws.readyState === WebSocket.OPEN) ws.send(data);
+}
+
+function transcriptText(maxChars = 8000) {
+  const text = live.segments.map((s) => `${s.speaker}: ${s.text}`).join("\n");
+  return text.length > maxChars ? "…" + text.slice(-maxChars) : text;
+}
+
+async function startAssist(question) {
+  const profile = await loadProfile();
+  if (!hasProfile(profile)) {
+    broadcast({ type: "notice", text: "Add your CV and the job description in Setup first." });
+    return;
+  }
+  live.inflight?.abort();
+  const ac = new AbortController();
+  live.inflight = ac;
+  const assist = { id: crypto.randomUUID(), question: question || "", text: "", done: false, at: Date.now() };
+  live.assists.unshift(assist);
+  live.assists.length = Math.min(live.assists.length, 20);
+  broadcast({ type: "assist", assist });
+
+  let lastSent = 0;
+  try {
+    await runClaude({
+      model: LIVE_MODEL,
+      system: P.SYSTEM + P.LIVE_SYSTEM_SUFFIX,
+      messages: [{ role: "user", content: [...contextBlocks(profile), { type: "text", text: P.liveAssist({ transcript: transcriptText(), question }) }] }],
+      effort: "low",
+      maxTokens: 2000,
+      signal: ac.signal,
+      onText: (full) => {
+        assist.text = full;
+        const now = Date.now();
+        if (now - lastSent > 80) {
+          lastSent = now;
+          broadcast({ type: "assist", assist });
+        }
+      },
+    });
+  } catch (err) {
+    if (ac.signal.aborted) assist.error = "Superseded by a newer request.";
+    else assist.error = errorMessage(err);
+  }
+  assist.done = true;
+  if (live.inflight === ac) live.inflight = null;
+  broadcast({ type: "assist", assist });
+}
+
+function handleLive(ws) {
+  liveClients.add(ws);
+  ws.send(JSON.stringify({ type: "state", segments: live.segments, assists: live.assists }));
+  ws.on("close", () => liveClients.delete(ws));
+  ws.on("message", (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    switch (msg.type) {
+      case "segment": {
+        const text = String(msg.text ?? "").trim().slice(0, 4000);
+        if (!text) return;
+        const seg = { id: crypto.randomUUID(), speaker: String(msg.speaker || "Room").slice(0, 40), text, at: Date.now() };
+        live.segments.push(seg);
+        if (live.segments.length > 2000) live.segments.shift();
+        broadcast({ type: "segment", segment: seg });
+        break;
+      }
+      case "interim":
+        broadcast({ type: "interim", speaker: String(msg.speaker || "Room").slice(0, 40), text: String(msg.text ?? "").slice(0, 2000) }, ws);
+        break;
+      case "assist":
+        startAssist(String(msg.question ?? "").slice(0, 1000));
+        break;
+      case "clear":
+        live.inflight?.abort();
+        live.segments = [];
+        live.assists = [];
+        broadcast({ type: "state", segments: [], assists: [] });
+        break;
+    }
+  });
+}
+
+// ---------- Deepgram relay (optional, for call / tab audio) ----------
+
+function handleTranscribe(ws, url) {
+  if (!DEEPGRAM_API_KEY) {
+    ws.send(JSON.stringify({ type: "error", message: "Set DEEPGRAM_API_KEY in .env to transcribe call audio." }));
+    ws.close();
+    return;
+  }
+  const lang = url.searchParams.get("lang") || "en";
+  const params = new URLSearchParams({ model: "nova-3", language: lang, smart_format: "true", interim_results: "true", endpointing: "300" });
+  const dg = new WebSocket(`wss://api.deepgram.com/v1/listen?${params}`, { headers: { Authorization: `Token ${DEEPGRAM_API_KEY}` } });
+  const queue = [];
+  dg.on("open", () => {
+    for (const chunk of queue) dg.send(chunk);
+    queue.length = 0;
+  });
+  dg.on("message", (raw) => {
+    try {
+      const msg = JSON.parse(raw);
+      const text = msg.channel?.alternatives?.[0]?.transcript;
+      if (msg.type === "Results" && text) ws.send(JSON.stringify({ type: "transcript", text, isFinal: Boolean(msg.is_final) }));
+    } catch {}
+  });
+  dg.on("error", (err) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "error", message: `Deepgram: ${err.message}` })));
+  dg.on("close", () => ws.close());
+  ws.on("message", (chunk, isBinary) => {
+    if (!isBinary) return;
+    if (dg.readyState === WebSocket.OPEN) dg.send(chunk);
+    else if (dg.readyState === WebSocket.CONNECTING) queue.push(chunk);
+  });
+  ws.on("close", () => {
+    if (dg.readyState === WebSocket.OPEN) dg.send(JSON.stringify({ type: "CloseStream" }));
+    else dg.terminate();
+  });
+}
+
+// ---------- start ----------
+
+const tlsKey = process.env.HTTPS_KEY;
+const tlsCert = process.env.HTTPS_CERT;
+const useTls = Boolean(tlsKey && tlsCert);
+const server = useTls
+  ? https.createServer({ key: readFileSync(tlsKey), cert: readFileSync(tlsCert) }, app)
+  : http.createServer(app);
+
+const wss = new WebSocketServer({ noServer: true });
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url, "http://x");
+  if (!tokenOk(url.searchParams.get("t"))) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  if (url.pathname === "/ws/live") wss.handleUpgrade(req, socket, head, handleLive);
+  else if (url.pathname === "/ws/transcribe") wss.handleUpgrade(req, socket, head, (ws) => handleTranscribe(ws, url));
+  else socket.destroy();
+});
+
+server.listen(PORT, HOST, () => {
+  const scheme = useTls ? "https" : "http";
+  const q = ACCESS_TOKEN ? `/?t=${ACCESS_TOKEN}` : "/";
+  console.log(`\nInterview Copilot running (model ${MODEL}, live model ${LIVE_MODEL})`);
+  console.log(`  This computer:  ${scheme}://localhost:${PORT}${q}`);
+  if (LAN) {
+    for (const nets of Object.values(os.networkInterfaces())) {
+      for (const n of nets ?? []) {
+        if (n.family === "IPv4" && !n.internal) console.log(`  Phone (same Wi-Fi): ${scheme}://${n.address}:${PORT}${q}`);
+      }
+    }
+    if (!useTls) console.log("  Note: phone browsers only allow the microphone over HTTPS. See README → Phone.");
+  }
+  if (!DEEPGRAM_API_KEY) console.log("  Call-audio transcription is off (no DEEPGRAM_API_KEY). Mic mode still works.");
+  console.log("");
+});

@@ -1,0 +1,105 @@
+# Interview Copilot
+
+A local, open-source interview coach that runs on your own Claude API credits.
+Give it your CV and the job description, and it helps you before, during and
+after the interview.
+
+| Tab | What it does |
+|---|---|
+| **Setup** | Upload your CV (PDF or text), paste the job description, add notes. Stored only in `data/profile.json` on your machine. |
+| **Prep** | Generates a prep pack: JD-to-CV fit table with gaps flagged, a STAR story bank from your real experience, 12-15 likely questions with answer outlines, questions to ask them, a "tell me about yourself" draft and a cheat sheet. |
+| **Mock** | Claude plays the interviewer for this exact role, by voice or text, with realistic follow-ups. Then it scores you (structure, relevance, specificity, concision) and tells you what to practise. |
+| **Live** | Listens to the conversation, keeps a transcript, and when a question comes in shows a glanceable hint: what they're asking, which of your stories fits, three points to hit. Pops out into a floating always-on-top window, and syncs to your phone. |
+| **Debrief** | From the transcript or your notes: how it went, answer-by-answer notes, follow-ups, a thank-you email draft and next-round prep. |
+
+It never invents experience you don't have: every prompt is grounded in your CV,
+and gaps are flagged rather than papered over.
+
+## Use it honestly
+
+The Live tab is a normal visible window. It does not try to hide from screen
+sharing or proctoring, and it isn't meant to. Use it where AI assistance is
+allowed or you've said you're using it, for recruiter screens and note-taking,
+and as a rehearsal partner. Mock + Prep is where the real improvement comes from.
+
+## Quick start
+
+Requires Node 22+.
+
+```bash
+npm install
+cp .env.example .env    # then add ANTHROPIC_API_KEY (or run `ant auth login` instead)
+npm start
+```
+
+Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
+
+## Live mode
+
+- **🎤 Mic**: browser speech recognition (Chrome, Edge, Safari). Free. If you
+  use speakers instead of headphones it hears both sides, labelled "Room".
+- **🖥 Call audio**: captures the meeting tab's audio (Google Meet, Zoom web,
+  Teams web) and transcribes it with [Deepgram](https://console.deepgram.com),
+  labelled "Interviewer". Needs `DEEPGRAM_API_KEY`. In the share picker choose
+  the meeting tab and tick **Share tab audio**. Desktop Chrome/Edge only.
+  With both on, mic = "You" and call = "Interviewer".
+- **Assist**: tap it, press **Space**, or type the question and press Enter.
+  **Auto-assist** fires by itself when the other side asks something.
+- **⧉ Pop out**: opens the hints in a small floating window that stays on top
+  of your other windows (Chrome/Edge Document Picture-in-Picture). Other
+  browsers get a normal small window instead.
+
+Live hints use `LIVE_MODEL` (defaults to `MODEL`) at low effort. Set
+`LIVE_MODEL=claude-sonnet-5-5` or `claude-haiku-5-5` for faster, cheaper hints.
+
+## Phone
+
+The live session is shared by every device connected to the server, so your
+laptop can listen to the call while your phone shows the hints and has a big
+Assist button.
+
+1. In `.env` set `HOST=0.0.0.0` (optionally set a fixed `ACCESS_TOKEN`).
+2. `npm start` prints a "Phone (same Wi-Fi)" link ending in `?t=...`. Open it on
+   your phone. The token protects your API credits; don't share the link.
+3. Add it to your home screen for a full-screen app feel.
+
+**Phone microphone**: mobile browsers only allow the mic over HTTPS. Over plain
+HTTP the phone works as a viewer and Assist remote, which is the recommended
+setup. To use the phone's own mic, create a local certificate with
+[mkcert](https://github.com/FiloSottile/mkcert):
+
+```bash
+brew install mkcert && mkcert -install
+mkdir -p certs && mkcert -key-file certs/key.pem -cert-file certs/cert.pem <your-laptop-LAN-IP> localhost
+```
+
+then set `HTTPS_KEY=./certs/key.pem` and `HTTPS_CERT=./certs/cert.pem` in `.env`,
+and install mkcert's root CA on the phone (see the mkcert README) so it trusts it.
+
+## Costs
+
+Everything runs on your Claude API account. A prep pack is the most expensive
+call; live hints are short. Your CV and the JD are sent with prompt caching so
+repeated calls within a few minutes are much cheaper. On Opus/Sonnet 5.5 the
+app opts into server-side refusal fallback (`fallbacks: "default"`), so a rare
+declined request is retried on another model instead of failing.
+
+## Privacy
+
+- Server binds to `127.0.0.1` by default: nothing else on your network can reach it.
+- Your profile lives in `data/` (git-ignored). Transcripts stay in memory until
+  you clear them or stop the server.
+- Data leaves your machine only when sent to the Claude API (and Deepgram, if
+  you use call audio).
+
+## Project layout
+
+```
+server.js         Express server, Claude calls, live-session hub, Deepgram relay
+src/prompts.js    All prompt text, tune it here
+public/           index.html, app.js, styles.css (no build step)
+```
+
+## License
+
+MIT

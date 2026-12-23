@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1115" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Interview Copilot</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <strong class="brand">Interview Copilot</strong>
+    <nav class="tabs" role="tablist">
+      <button data-tab="setup" class="active">Setup</button>
+      <button data-tab="prep">Prep</button>
+      <button data-tab="mock">Mock</button>
+      <button data-tab="live">Live</button>
+      <button data-tab="debrief">Debrief</button>
+    </nav>
+  </header>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <main>
+    <!-- SETUP -->
+    <section id="tab-setup" class="tab active">
+      <h2>Your CV and the role</h2>
+      <p class="muted">Saved only on this computer, in <code>data/profile.json</code>. Sent to the Claude API when you use a feature.</p>
+      <div class="grid2">
+        <label>Company <input id="company" placeholder="Acme Corp" /></label>
+        <label>Role <input id="role" placeholder="Product Analyst" /></label>
+      </div>
+      <label>CV
+        <div class="row">
+          <input type="file" id="cvFile" accept=".pdf,.txt,.md,text/plain,application/pdf" />
+          <span id="pdfStatus" class="muted"></span>
+          <button id="removePdf" class="ghost small" hidden>Remove PDF</button>
+        </div>
+      </label>
+      <textarea id="cvText" rows="8" placeholder="…or paste your CV text here (not needed if you uploaded a PDF)"></textarea>
+      <label>Job description
+        <textarea id="jd" rows="10" placeholder="Paste the full job description"></textarea>
+      </label>
+      <label>Notes for the coach <span class="muted">(optional)</span>
+        <textarea id="notes" rows="3" placeholder="e.g. interview is with the hiring manager, 45 min; I want to explain my career switch; answer in Bahasa Indonesia"></textarea>
+      </label>
+      <div class="grid2">
+        <label>Speech language
+          <select id="lang">
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="id-ID">Bahasa Indonesia</option>
+          </select>
+        </label>
+      </div>
+      <button id="saveProfile" class="primary">Save</button>
+      <p id="configInfo" class="muted small"></p>
+    </section>
+
+    <!-- PREP -->
+    <section id="tab-prep" class="tab">
+      <div class="row spread">
+        <h2>Prep pack</h2>
+        <div class="row">
+          <button id="runPrep" class="primary">Generate</button>
+          <button id="copyPrep" class="ghost">Copy</button>
+        </div>
+      </div>
+      <p class="muted">Fit snapshot, story bank, likely questions, questions to ask, and a cheat sheet. Takes a minute.</p>
+      <article id="prepOut" class="md"></article>
+    </section>
+
+    <!-- MOCK -->
+    <section id="tab-mock" class="tab">
+      <div class="row spread">
+        <h2>Mock interview</h2>
+        <div class="row">
+          <select id="mockStyle">
+            <option value="mixed behavioural and role-specific">Mixed</option>
+            <option value="behavioural (STAR) questions only">Behavioural</option>
+            <option value="technical / role-specific, with follow-ups that test depth">Technical</option>
+            <option value="a 20-minute recruiter phone screen">Recruiter screen</option>
+            <option value="a tough, skeptical hiring manager who pushes back">Tough manager</option>
+          </select>
+          <select id="mockCount">
+            <option value="4">4 questions</option>
+            <option value="6" selected>6 questions</option>
+            <option value="10">10 questions</option>
+          </select>
+          <label class="check"><input type="checkbox" id="mockVoice" checked /> Speak questions</label>
+        </div>
+      </div>
+      <div id="mockLog" class="chat"></div>
+      <div class="composer">
+        <textarea id="mockAnswer" rows="3" placeholder="Answer out loud with the mic, or type"></textarea>
+        <div class="row">
+          <button id="mockStart" class="primary">Start interview</button>
+          <button id="mockMic" class="ghost" disabled>🎤 Answer by voice</button>
+          <button id="mockSend" disabled>Send answer</button>
+          <button id="mockFinish" class="ghost" disabled>Finish &amp; get feedback</button>
+        </div>
+      </div>
+      <article id="mockFeedback" class="md"></article>
+    </section>
+
+    <!-- LIVE -->
+    <section id="tab-live" class="tab">
+      <div class="live-toolbar row">
+        <button id="liveMic" class="ghost">🎤 Mic</button>
+        <button id="liveCall" class="ghost">🖥 Call audio</button>
+        <label class="check"><input type="checkbox" id="liveAuto" checked /> Auto-assist</label>
+        <button id="livePop" class="ghost">⧉ Pop out</button>
+        <button id="liveToDebrief" class="ghost">→ Debrief</button>
+        <button id="liveClear" class="ghost danger">Clear</button>
+        <span id="liveStatus" class="muted small"></span>
+      </div>
+      <div class="live-grid">
+        <div id="hintsPanel" class="hints-panel">
+          <div class="hints-head row spread">
+            <strong>Hints</strong>
+            <span id="liveConn" class="dot" title="connection"></span>
+          </div>
+          <form id="askForm" class="row ask">
+            <input id="askInput" placeholder="Type the question (optional)" autocomplete="off" />
+            <button id="assistBtn" class="primary" type="submit">Assist</button>
+          </form>
+          <div id="hints" class="hints"></div>
+        </div>
+        <div class="transcript-panel">
+          <strong>Transcript</strong>
+          <div id="transcript" class="transcript"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DEBRIEF -->
+    <section id="tab-debrief" class="tab">
+      <h2>Debrief</h2>
+      <div class="row">
+        <button id="useLive" class="ghost small">Use live transcript</button>
+        <button id="useMock" class="ghost small">Use last mock</button>
+      </div>
+      <label>Transcript <textarea id="debriefTranscript" rows="10"></textarea></label>
+      <label>Your notes <textarea id="debriefNotes" rows="4" placeholder="How it felt, what they asked that wasn't captured, names, next steps…"></textarea></label>
+      <button id="runDebrief" class="primary">Debrief me</button>
+      <article id="debriefOut" class="md"></article>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
