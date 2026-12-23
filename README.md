@@ -28,7 +28,8 @@ Requires Node 22+.
 
 ```bash
 npm install
-cp .env.example .env    # then add ANTHROPIC_API_KEY (or run `ant auth login` instead)
+cp -n .env.example .env   # one time only; -n never overwrites an existing .env
+# now open .env, add ANTHROPIC_API_KEY, save
 npm start
 ```
 
