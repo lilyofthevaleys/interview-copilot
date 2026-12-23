@@ -494,6 +494,14 @@ function requestAssist() {
 }
 window.copilotAssist = requestAssist; // the overlay's ⌘⇧A shortcut
 
+// × in the floating views. In the desktop overlay this only hides the window
+// (it keeps listening; ⌘⇧Space brings it back). In Chrome's pop-out it closes it.
+$("closeFloat").addEventListener("click", () => {
+  const win = copilotEl.ownerDocument.defaultView;
+  if (win !== window) win.close(); // Chrome pop-out: the panel goes back to the tab
+  else window.close(); // overlay or fallback window
+});
+
 function sendAsk() {
   const text = askInput.value.trim();
   if (!text) return;

@@ -81,7 +81,7 @@ npm run overlay
   It never asks for Screen Recording.
 - It hears *all* audio, so a YouTube video counts too. Click **🎧 Listening**
   to pause, or untick **Auto**.
-- **⌘⇧Space**: show/hide it and jump into the chat box, from any app.
+- **×** hides it (it keeps listening). **⌘⇧Space** shows/hides it and jumps into the chat box, from any app. Quit from **IC** in the menu bar.
 - **⌘⇧A**: force an answer to whatever was just said.
 - Drag it by the "Copilot" header; resize from the edges.
 - **IC** in the menu bar: change how see-through it is, open the full app, quit.

@@ -35,6 +35,7 @@ let serverProc = null;
 let win = null;
 let tray = null;
 let idleOpacity = IDLE_OPACITY;
+let quitting = false;
 
 async function serverUp() {
   try {
@@ -131,6 +132,13 @@ function createWindow() {
     const target = inside || win.isFocused() ? 1 : idleOpacity;
     if (Math.abs(win.getOpacity() - target) > 0.01) win.setOpacity(target);
   }, 120);
+  // The × in the page (window.close) just hides the overlay, so it keeps listening.
+  // Quit from the menu-bar icon.
+  win.on("close", (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    win.hide();
+  });
   win.on("closed", () => {
     clearInterval(timer);
     win = null;
@@ -198,6 +206,7 @@ app.whenReady().then(async () => {
   console.log(`Overlay ready. ${TOGGLE_KEY} shows/hides it, ${ASSIST_KEY} answers what the interviewer just asked.`);
 });
 
+app.on("before-quit", () => (quitting = true));
 app.on("window-all-closed", (e) => e.preventDefault()); // stay in the menu bar; quit from the tray
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
