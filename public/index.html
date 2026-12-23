@@ -58,10 +58,23 @@
       <p id="configInfo" class="muted small"></p>
       <div id="phoneCard" class="phone-card" hidden>
         <h3>📱 Open on your phone</h3>
+        <div id="caStep" class="row phone-row" hidden>
+          <div id="caQr" class="qr"></div>
+          <div>
+            <p><b>Step 1, one time only: trust this computer's certificate.</b> The phone needs it to allow the microphone.</p>
+            <ol class="small steps">
+              <li><b>iPhone:</b> scan this with the Camera and open it in <b>Safari</b>, then tap <b>Allow</b> to download the profile.</li>
+              <li>Settings → <b>Profile Downloaded</b> → Install.</li>
+              <li>Settings → General → About → <b>Certificate Trust Settings</b> → turn on the one named <b>mkcert …</b></li>
+              <li><b>Android:</b> download it, then Settings → Security → Encryption &amp; credentials → Install a certificate → <b>CA certificate</b>.</li>
+            </ol>
+            <p class="small"><a id="caLink" target="_blank" rel="noopener"></a></p>
+          </div>
+        </div>
         <div class="row phone-row">
           <div id="phoneQr" class="qr"></div>
           <div>
-            <p>Scan with your phone's camera, then on the phone open <b>Live</b> and tap <b>🎧 Listen</b>. Add it to your home screen for an app-like window.</p>
+            <p><b><span id="appStepLabel">Step 2: </span>open the app.</b> Scan with the phone, open <b>Live</b> and tap <b>🎧 Listen</b>. <b>Share → Add to Home Screen</b> makes it feel like an app.</p>
             <p class="small"><a id="phoneLink" target="_blank" rel="noopener"></a></p>
             <p id="phoneNote" class="muted small"></p>
           </div>

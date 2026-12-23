@@ -86,6 +86,9 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .qr { flex: 0 0 160px; width: 160px; height: 160px; background: #fff; border-radius: 8px; padding: 6px; }
 .qr svg { width: 100%; height: 100%; display: block; }
 .phone-card a { color: var(--accent); word-break: break-all; }
+.phone-card .phone-row + .phone-row { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.steps { margin: 6px 0; padding-left: 18px; }
+.steps li { margin: 3px 0; }
 
 /* Markdown output */
 .md { margin-top: 16px; }

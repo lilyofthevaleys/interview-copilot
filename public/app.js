@@ -165,13 +165,22 @@ async function loadSetup() {
 async function loadPhoneCard(tries = 12) {
   if (IS_MOBILE) return;
   try {
-    const { url, secure, svg } = await api("/api/phone-qr");
+    const { url, secure, svg, caUrl, caSvg } = await api("/api/phone-qr");
     $("phoneQr").innerHTML = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true } });
+    $("caStep").hidden = !caUrl;
+    $("appStepLabel").hidden = !caUrl;
+    if (caUrl) {
+      $("caQr").innerHTML = DOMPurify.sanitize(caSvg, { USE_PROFILES: { svg: true } });
+      $("caLink").textContent = caUrl;
+      $("caLink").href = caUrl;
+    }
     $("phoneLink").textContent = url;
     $("phoneLink").href = url;
-    $("phoneNote").textContent = secure
-      ? "Works on Wi-Fi or mobile data, and the phone's microphone is allowed. The link changes each time the server restarts."
-      : "Same Wi-Fi only, and phone browsers block the microphone on http://. Set TUNNEL=cloudflare in .env for an https:// link.";
+    $("phoneNote").textContent = !secure
+      ? "Same Wi-Fi only, and phone browsers block the microphone on http://. See README → Phone for the https:// setup."
+      : caUrl
+        ? "Phone and computer must be on the same Wi-Fi. The link stays the same."
+        : "Works on Wi-Fi or mobile data. The link changes each time the server restarts.";
     $("phoneCard").hidden = false;
   } catch {
     if (tries > 0) setTimeout(() => loadPhoneCard(tries - 1), 5000); // the tunnel takes a few seconds

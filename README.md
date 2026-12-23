@@ -128,32 +128,46 @@ else. Good for in-person interviews: the phone's microphone hears the room,
 transcribes each sentence and, when you're asked a question, shows a
 ready-to-say answer by itself. Your own answers are skipped.
 
-1. In `.env` set `ACCESS_TOKEN` to a long random string and `TUNNEL=cloudflare`
-   (`brew install cloudflared` first). Restart with `npm start`.
-2. On the computer, open **Setup → 📱 Open on your phone** and scan the QR code.
-   The link is `https://…trycloudflare.com`, works on Wi-Fi or mobile data, and
-   changes every restart. The token in it protects your API credits; don't
-   share it.
-3. On the phone open **Live** and tap **🎧 Listen**. Allow the microphone. The
-   screen stays on while listening (phones stop recording when locked).
-   **Share → Add to Home Screen** makes it feel like an app.
+Phone browsers only allow the microphone on `https://` pages, so the server
+also serves HTTPS on `HTTPS_PORT` (default 3738) with a local certificate from
+[mkcert](https://github.com/FiloSottile/mkcert). The computer itself keeps using
+plain `http://localhost:3737`.
 
-Why the tunnel: phone browsers only allow the microphone on `https://` pages.
-The free Cloudflare quick tunnel provides that with no setup on the phone; audio
-and answers pass through Cloudflare on the way to your computer.
-
-Without a tunnel: `HOST=0.0.0.0` makes it reachable on the same Wi-Fi at
-`http://<computer-ip>:3737`. The phone can then see the live feed and chat, but
-can't use its microphone. For a mic over Wi-Fi without Cloudflare, use a local
-certificate with [mkcert](https://github.com/FiloSottile/mkcert):
+**Setup (once):**
 
 ```bash
-brew install mkcert && mkcert -install
-mkdir -p certs && mkcert -key-file certs/key.pem -cert-file certs/cert.pem <your-computer-LAN-IP> localhost
+brew install mkcert
+mkdir -p certs
+mkcert -key-file certs/key.pem -cert-file certs/cert.pem \
+  "$(scutil --get LocalHostName).local" "$(ipconfig getifaddr en0)" localhost
 ```
 
-then set `HTTPS_KEY=./certs/key.pem` and `HTTPS_CERT=./certs/cert.pem` in `.env`,
-and install mkcert's root CA on the phone (see the mkcert README).
+In `.env` set `HOST=0.0.0.0`, a long random `ACCESS_TOKEN`,
+`HTTPS_KEY=./certs/key.pem` and `HTTPS_CERT=./certs/cert.pem`, then `npm start`.
+
+**On the phone**, using **Setup → 📱 Open on your phone** on the computer:
+
+1. Scan the first QR code to install the certificate (once).
+   - iPhone: open it in **Safari** → Allow → Settings → *Profile Downloaded* →
+     Install → Settings → General → About → **Certificate Trust Settings** →
+     turn on **mkcert …**.
+   - Android: Settings → Security → Encryption & credentials → Install a
+     certificate → **CA certificate**.
+2. Scan the second QR code to open the app:
+   `https://<your-mac>.local:3738/?t=…`. It uses the Mac's network name, so it
+   keeps working when the Wi-Fi IP changes.
+3. Open **Live** and tap **🎧 Listen**, allow the microphone. The screen stays on
+   while listening (phones stop recording when locked). **Share → Add to Home
+   Screen** makes it feel like an app.
+
+Phone and computer must be on the same Wi-Fi. The access token protects your
+API credits; don't share the link.
+
+**Away from home:** `TUNNEL=cloudflare` (`brew install cloudflared`) is wired in
+for a public `https://…trycloudflare.com` link, but at the time of writing
+Cloudflare's free quick tunnels connected without ever publishing their address
+(DNS answered "no such domain"), so it's left off. A Tailscale-style private
+network is the more reliable route if you need it.
 
 ## Costs
 

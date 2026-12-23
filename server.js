@@ -9,8 +9,8 @@ import https from "node:https";
 import os from "node:os";
 import crypto from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { readFileSync, existsSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { readFileSync, existsSync, createWriteStream, mkdirSync } from "node:fs";
+import { spawn, execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
@@ -166,14 +166,18 @@ function phoneUrl() {
   const q = ACCESS_TOKEN ? `/?t=${encodeURIComponent(ACCESS_TOKEN)}#live` : "/#live";
   if (tunnel.url) return tunnel.url + q;
   if (!LAN) return "";
+  if (useTls && PHONE_HOST) return `https://${PHONE_HOST}:${HTTPS_PORT}${q}`;
   const ip = Object.values(os.networkInterfaces()).flat().find((n) => n?.family === "IPv4" && !n.internal)?.address;
-  return ip ? `${useTls ? "https" : "http"}://${ip}:${PORT}${q}` : "";
+  return ip ? `http://${ip}:${PORT}${q}` : "";
 }
 
 app.get("/api/phone-qr", async (req, res) => {
   const url = phoneUrl();
   if (!url) return res.status(404).json({ error: "Phone access is off. Set TUNNEL=cloudflare (or HOST=0.0.0.0) in .env and restart." });
-  res.json({ url, secure: url.startsWith("https://"), svg: await QRCode.toString(url, { type: "svg", margin: 1, color: { dark: "#0f1115", light: "#ffffff" } }) });
+  const qr = (text) => QRCode.toString(text, { type: "svg", margin: 1, color: { dark: "#0f1115", light: "#ffffff" } });
+  // With a local certificate, the phone first has to install and trust it.
+  const caUrl = useTls && CA_FILE && !tunnel.url && PHONE_HOST ? `http://${PHONE_HOST}:${PORT}/ca.crt` : "";
+  res.json({ url, secure: url.startsWith("https://"), svg: await qr(url), caUrl, caSvg: caUrl ? await qr(caUrl) : "" });
 });
 
 // "Open floating window": show the desktop overlay, starting it if it isn't running.
@@ -503,10 +507,17 @@ const tunnel = { url: "", proc: null };
 
 function startTunnel() {
   if (TUNNEL !== "cloudflare") return;
+  mkdirSync(DATA_DIR, { recursive: true });
   const proc = spawn(CLOUDFLARED, ["tunnel", "--no-autoupdate", "--url", `http://localhost:${PORT}`], { stdio: ["ignore", "ignore", "pipe"] });
   tunnel.proc = proc;
   let buf = "";
+  const log = createWriteStream(path.join(DATA_DIR, "tunnel.log"), { flags: "w" });
   proc.stderr.on("data", (d) => {
+    log.write(d);
+    if (/Registered tunnel connection/.test(d) && !tunnel.ready) {
+      tunnel.ready = true;
+      console.log("     Tunnel connected.");
+    }
     buf = (buf + d).slice(-4000);
     const m = !tunnel.url && buf.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
     if (m) {
@@ -536,15 +547,52 @@ process.on("exit", () => {
 
 // ---------- start ----------
 
+// HTTPS for the phone (its browser only allows the microphone on https://).
+// The computer keeps using plain http://localhost:PORT, so it needs no certificate
+// trust of its own; the phone uses https://<name>.local:HTTPS_PORT.
 const tlsKey = process.env.HTTPS_KEY;
 const tlsCert = process.env.HTTPS_CERT;
 const useTls = Boolean(tlsKey && tlsCert);
-const server = useTls
-  ? https.createServer({ key: readFileSync(tlsKey), cert: readFileSync(tlsCert) }, app)
-  : http.createServer(app);
+const HTTPS_PORT = Number(process.env.HTTPS_PORT ?? PORT + 1);
+// The Mac's Bonjour name keeps working when its Wi-Fi IP address changes.
+const PHONE_HOST = process.env.PHONE_HOST || localHostName();
+// The local certificate authority the phone must trust once (mkcert's rootCA.pem).
+const CA_FILE = process.env.HTTPS_CA || mkcertCa();
+
+function localHostName() {
+  if (process.platform !== "darwin") return "";
+  try {
+    return execFileSync("scutil", ["--get", "LocalHostName"]).toString().trim() + ".local";
+  } catch {
+    return "";
+  }
+}
+
+function mkcertCa() {
+  for (const bin of ["/opt/homebrew/bin/mkcert", "/usr/local/bin/mkcert", "mkcert"]) {
+    try {
+      const dir = execFileSync(bin, ["-CAROOT"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+      if (existsSync(path.join(dir, "rootCA.pem"))) return path.join(dir, "rootCA.pem");
+    } catch {}
+  }
+  return "";
+}
+
+// The CA *certificate* (never its key) for the phone to install. It is public by nature.
+app.get("/ca.crt", (req, res) => {
+  if (!useTls || !CA_FILE) return res.status(404).send("No local certificate set up.");
+  res.setHeader("Content-Type", "application/x-x509-ca-cert");
+  res.setHeader("Content-Disposition", 'attachment; filename="interview-copilot-ca.crt"');
+  res.sendFile(CA_FILE);
+});
+
+const servers = [{ server: http.createServer(app), port: PORT, scheme: "http" }];
+if (useTls) {
+  servers.push({ server: https.createServer({ key: readFileSync(tlsKey), cert: readFileSync(tlsCert) }, app), port: HTTPS_PORT, scheme: "https" });
+}
 
 const wss = new WebSocketServer({ noServer: true });
-server.on("upgrade", (req, socket, head) => {
+function onUpgrade(req, socket, head) {
   const url = new URL(req.url, "http://x");
   if (!tokenOk(url.searchParams.get("t"))) {
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
@@ -556,23 +604,30 @@ server.on("upgrade", (req, socket, head) => {
       ws.isOverlay = url.searchParams.get("overlay") === "1";
       handleLive(ws);
     });
-  }
-  else if (url.pathname === "/ws/transcribe") wss.handleUpgrade(req, socket, head, (ws) => handleTranscribe(ws, url));
+  } else if (url.pathname === "/ws/transcribe") wss.handleUpgrade(req, socket, head, (ws) => handleTranscribe(ws, url));
   else socket.destroy();
-});
+}
 
-server.listen(PORT, HOST, () => {
-  const scheme = useTls ? "https" : "http";
+let listening = 0;
+for (const { server, port } of servers) {
+  server.on("upgrade", onUpgrade);
+  server.listen(port, HOST, () => ++listening === servers.length && started());
+}
+
+function started() {
   const q = ACCESS_TOKEN ? `/?t=${ACCESS_TOKEN}` : "/";
   console.log(`\nInterview Copilot running (model ${MODEL}, live model ${LIVE_MODEL})`);
-  console.log(`  This computer:  ${scheme}://localhost:${PORT}${q}`);
+  console.log(`  This computer:  http://localhost:${PORT}${q}`);
   if (LAN) {
-    for (const nets of Object.values(os.networkInterfaces())) {
-      for (const n of nets ?? []) {
-        if (n.family === "IPv4" && !n.internal) console.log(`  Phone (same Wi-Fi): ${scheme}://${n.address}:${PORT}${q}`);
+    if (useTls) {
+      console.log(`  📱 Phone (same Wi-Fi, HTTPS): https://${PHONE_HOST || "<this-computer-ip>"}:${HTTPS_PORT}${q}`);
+      if (CA_FILE) console.log(`     First time on the phone: install the certificate from http://${PHONE_HOST}:${PORT}/ca.crt (Setup shows a QR code).`);
+    } else {
+      for (const n of Object.values(os.networkInterfaces()).flat()) {
+        if (n?.family === "IPv4" && !n.internal) console.log(`  Phone (same Wi-Fi): http://${n.address}:${PORT}${q}`);
       }
+      if (TUNNEL !== "cloudflare") console.log("  Note: phone browsers only allow the microphone over HTTPS. See README → Phone.");
     }
-    if (!useTls && TUNNEL !== "cloudflare") console.log("  Note: phone browsers only allow the microphone over HTTPS. Set TUNNEL=cloudflare in .env for that.");
   }
   if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
     console.log("  ⚠ ANTHROPIC_API_KEY is empty in .env. AI features will fail until you add it and restart.");
@@ -580,4 +635,4 @@ server.listen(PORT, HOST, () => {
   console.log(DEEPGRAM_API_KEY ? "  Call audio: Deepgram" : "  Call audio: local Whisper (free)");
   startWhisper();
   startTunnel();
-});
+}
