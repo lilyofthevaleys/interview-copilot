@@ -322,14 +322,18 @@ $("mockFinish").addEventListener("click", async () => {
 
 // ---------- live copilot ----------
 
-// Cached because the hints panel can move into the pop-out window's document.
-const hintsEl = $("hints");
+// Cached because the copilot panel can move into the pop-out window's document.
+const copilotEl = $("copilot");
+const feedEl = $("feed");
 const askInput = $("askInput");
 const liveConn = $("liveConn");
+const listenBadge = $("listenBadge");
+const autoBox = $("liveAuto");
 
-const live = { ws: null, segments: [], assists: new Map(), order: [], interim: {} };
-let callCapture = null; // { stream, recorder, ws }
+const live = { ws: null, segments: [], items: new Map(), order: [], interim: {} };
+let callCapture = null; // { engine, stop() }
 let autoTimer = null;
+let theirTurn = ""; // what the interviewer has said since the last automatic answer
 
 function liveSend(msg) {
   if (live.ws?.readyState === WebSocket.OPEN) live.ws.send(JSON.stringify(msg));
@@ -349,11 +353,11 @@ function connectLive() {
     const msg = JSON.parse(e.data);
     if (msg.type === "state") {
       live.segments = msg.segments;
-      live.assists = new Map(msg.assists.map((a) => [a.id, a]));
-      live.order = msg.assists.map((a) => a.id);
+      live.items = new Map(msg.items.map((i) => [i.id, i]));
+      live.order = msg.items.map((i) => i.id);
       live.interim = {};
       renderTranscript();
-      renderHints();
+      renderFeed(true);
     } else if (msg.type === "segment") {
       live.segments.push(msg.segment);
       delete live.interim[msg.segment.speaker];
@@ -361,10 +365,11 @@ function connectLive() {
     } else if (msg.type === "interim") {
       live.interim[msg.speaker] = msg.text;
       renderTranscript();
-    } else if (msg.type === "assist") {
-      if (!live.assists.has(msg.assist.id)) live.order.unshift(msg.assist.id);
-      live.assists.set(msg.assist.id, msg.assist);
-      renderHints();
+    } else if (msg.type === "item") {
+      const isNew = !live.items.has(msg.item.id);
+      if (isNew) live.order.push(msg.item.id);
+      live.items.set(msg.item.id, msg.item);
+      renderFeed(isNew);
     } else if (msg.type === "notice") toast(msg.text, true);
   };
 }
@@ -387,52 +392,120 @@ function segEl(speaker, text, interim = false) {
   return div;
 }
 
-function renderHints() {
-  const el = hintsEl;
-  el.innerHTML = "";
-  for (const id of live.order.slice(0, 8)) {
-    const a = live.assists.get(id);
-    const card = document.createElement("div");
-    card.className = "hint" + (a.done ? "" : " streaming");
-    card.innerHTML = md(a.text || (a.done ? "" : "Thinking…"));
-    if (a.error) {
-      const err = document.createElement("div");
+/** Chat-style feed, oldest at top, newest at the bottom (like Claude). */
+function renderFeed(scrollToEnd = false) {
+  const doc = feedEl.ownerDocument;
+  const nearBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 120;
+  feedEl.innerHTML = "";
+  if (!live.order.length) {
+    feedEl.innerHTML = `<p class="muted">Click <b>🖥 Listen to call</b> and pick the meeting tab. When the interviewer finishes a question, an answer appears here by itself.<br><br>You can also type anything to Claude below, and copy any answer with one click.</p>`;
+    return;
+  }
+  const ids = live.order.slice(-40);
+  ids.forEach((id, idx) => {
+    const it = live.items.get(id);
+    const card = doc.createElement("div");
+    card.className = "item" + (idx === ids.length - 1 ? " latest" : idx < ids.length - 3 ? " old" : "");
+
+    const label = doc.createElement("div");
+    label.className = "label";
+    const name = doc.createElement("span");
+    name.textContent = it.kind === "hint" ? "⚡ Answer to the interviewer" : "💬 Claude";
+    const copy = doc.createElement("button");
+    copy.type = "button";
+    copy.className = "ghost copy";
+    copy.textContent = "Copy";
+    copy.disabled = !it.text;
+    copy.addEventListener("click", () => copyText(copy, it.kind === "hint" ? sayLine(it.text) : it.text));
+    label.append(name, copy);
+    card.appendChild(label);
+
+    if (it.kind === "chat") {
+      const you = doc.createElement("div");
+      you.className = "you";
+      you.textContent = it.prompt;
+      card.appendChild(you);
+    }
+    const body = doc.createElement("div");
+    body.className = "body" + (it.done ? "" : " streaming");
+    body.innerHTML = md(it.text || (it.done ? "" : "…"));
+    card.appendChild(body);
+    if (it.error) {
+      const err = doc.createElement("div");
       err.className = "err";
-      err.textContent = a.error;
+      err.textContent = it.error;
       card.appendChild(err);
     }
-    el.appendChild(card);
+    feedEl.appendChild(card);
+  });
+  if (scrollToEnd || nearBottom) feedEl.scrollTop = feedEl.scrollHeight;
+}
+
+/** For automatic answers, "Copy" takes the ready-to-say answer; fall back to everything. */
+function sayLine(text) {
+  const m = text.match(/\*\*Say:\*\*\s*([\s\S]*?)(?:\n\s*[-*]\s|\n\s*\n|$)/);
+  return (m ? m[1] : text).replace(/\*\*/g, "").trim();
+}
+
+async function copyText(btn, text) {
+  // Use the clipboard of the window the button is in (the pop-out has its own).
+  const win = btn.ownerDocument.defaultView;
+  try {
+    await win.navigator.clipboard.writeText(text);
+  } catch {
+    const ta = btn.ownerDocument.createElement("textarea");
+    ta.value = text;
+    btn.ownerDocument.body.appendChild(ta);
+    ta.select();
+    btn.ownerDocument.execCommand("copy");
+    ta.remove();
   }
-  if (!live.order.length) el.innerHTML = `<p class="muted">Start the mic or call audio, then tap <b>Assist</b> (or press Space) when a question comes in. Auto-assist fires on questions by itself.</p>`;
+  btn.textContent = "Copied ✓";
+  setTimeout(() => (btn.textContent = "Copy"), 1500);
 }
 
 function requestAssist() {
   clearTimeout(autoTimer);
-  const question = askInput.value.trim();
-  askInput.value = "";
-  liveSend({ type: "assist", question });
+  theirTurn = "";
+  liveSend({ type: "assist" });
 }
 
+$("assistBtn").addEventListener("click", requestAssist);
+
+function sendAsk() {
+  const text = askInput.value.trim();
+  if (!text) return;
+  askInput.value = "";
+  liveSend({ type: "ask", text });
+}
 $("askForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  requestAssist();
+  sendAsk();
+});
+askInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendAsk();
+  }
 });
 
-const QUESTION_RE = /\?\s*$|^(what|why|how|when|where|which|who|tell me|can you|could you|would you|walk me|describe|give me|have you|do you|did you|are you|talk me|explain)\b/i;
+const QUESTION_RE = /\?|\b(what|why|how|when|where|which|who|tell me|can you|could you|would you|walk me|describe|give me|have you|do you|did you|are you|talk (me )?(through|about)|explain|share)\b/i;
+const AUTO_DELAY = 1500; // ms of quiet from the interviewer before answering
 
 function onFinalSegment(speaker, text) {
   liveSend({ type: "segment", speaker, text });
-  // Auto-assist only listens to the other side when call audio is running.
-  const fromThem = callCapture ? speaker === "Interviewer" : true;
-  if ($("liveAuto").checked && fromThem && QUESTION_RE.test(text.trim())) {
-    clearTimeout(autoTimer);
-    // Wait for them to finish the question before asking for help.
-    autoTimer = setTimeout(requestAssist, 1600);
-  } else if (autoTimer && fromThem) {
-    // They kept talking: push the timer back.
-    clearTimeout(autoTimer);
-    autoTimer = setTimeout(requestAssist, 1600);
-  }
+  if (!autoBox.checked) return;
+  // With call audio we know who the interviewer is: answer every turn they finish.
+  // Mic-only can't tell voices apart, so only react to things that sound like questions.
+  const fromThem = callCapture ? speaker === "Interviewer" : speaker === "Room";
+  if (!fromThem) return;
+  theirTurn += " " + text;
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => {
+    const turn = theirTurn.trim();
+    const words = turn.split(/\s+/).length;
+    if (words >= 4 && (callCapture || QUESTION_RE.test(turn))) requestAssist();
+  }, AUTO_DELAY);
 }
 
 const liveRec = recognizer((text, isFinal) => {
@@ -442,7 +515,7 @@ const liveRec = recognizer((text, isFinal) => {
 });
 
 $("liveMic").addEventListener("click", () => {
-  if (!liveRec) return toast("This browser has no speech recognition. Use Chrome, Edge or Safari, or call audio.", true);
+  if (!liveRec) return toast("This browser has no speech recognition. Use Chrome, Edge or Safari, or Listen to call.", true);
   if (liveRec.active) liveRec.stop();
   else liveRec.start();
   $("liveMic").classList.toggle("on", liveRec.active);
@@ -651,6 +724,7 @@ function updateLiveStatus() {
   if (liveRec?.active) parts.push(callCapture ? "mic = You" : "mic listening");
   if (callCapture) parts.push(`call audio = Interviewer (${callCapture.engine === "whisper" ? "local Whisper" : "Deepgram"})`);
   $("liveStatus").textContent = parts.join(" · ");
+  listenBadge.hidden = !(callCapture || liveRec?.active);
 }
 
 $("liveClear").addEventListener("click", () => {
@@ -662,45 +736,61 @@ $("liveToDebrief").addEventListener("click", () => {
   showTab("debrief");
 });
 
-// Space = Assist, when you're not typing.
+// Space = answer what they just asked, when you're not typing.
 function spaceToAssist(e) {
   const tag = e.target?.tagName;
-  if (e.code === "Space" && !["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(tag) && $("tab-live").classList.contains("active")) {
+  const onLive = $("tab-live").classList.contains("active") || e.currentTarget !== document;
+  if (e.code === "Space" && !["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(tag) && onLive) {
     e.preventDefault();
     requestAssist();
   }
 }
 document.addEventListener("keydown", spaceToAssist);
 
-// Pop out: an always-on-top floating window with just the hints.
+// Pop out: a small always-on-top window (Chrome/Edge Document Picture-in-Picture)
+// holding the whole copilot panel: auto answers, chat box and copy buttons.
 let pipWindow = null;
+const copilotHome = copilotEl.parentElement;
+
 $("livePop").addEventListener("click", async () => {
   if (pipWindow) return pipWindow.close();
   if (!("documentPictureInPicture" in window)) {
-    // Fallback (Safari / Firefox): a small normal window. Not always-on-top.
-    window.open(`/?view=float#live`, "copilot-float", "width=400,height=600");
+    toast("Always-on-top pop-out needs Chrome or Edge. Opening a normal small window instead.");
+    window.open(`/?view=float#live`, "copilot-float", "popup,width=420,height=640");
     return;
   }
-  pipWindow = await documentPictureInPicture.requestWindow({ width: 400, height: 560 });
-  const link = pipWindow.document.createElement("link");
-  link.rel = "stylesheet";
-  link.href = "/styles.css";
-  pipWindow.document.head.appendChild(link);
-  pipWindow.document.body.className = "float";
-  const panel = $("hintsPanel");
-  const home = panel.parentElement;
-  pipWindow.document.body.appendChild(panel);
-  pipWindow.document.addEventListener("keydown", (e) => {
-    if (e.code === "Space" && e.target.tagName !== "INPUT") {
-      e.preventDefault();
-      requestAssist();
+  try {
+    pipWindow = await documentPictureInPicture.requestWindow({ width: 420, height: 640 });
+  } catch (err) {
+    toast(`Couldn't open the pop-out: ${err.message}`, true);
+    return;
+  }
+  // The pop-out is a blank document: copy every stylesheet into it.
+  for (const sheet of document.styleSheets) {
+    try {
+      const style = pipWindow.document.createElement("style");
+      style.textContent = [...sheet.cssRules].map((r) => r.cssText).join("\n");
+      pipWindow.document.head.appendChild(style);
+    } catch {
+      const link = pipWindow.document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = sheet.href;
+      pipWindow.document.head.appendChild(link);
     }
-  });
+  }
+  pipWindow.document.title = "Interview Copilot";
+  pipWindow.document.body.className = "float";
+  const main = pipWindow.document.createElement("main");
+  pipWindow.document.body.appendChild(main);
+  main.appendChild(copilotEl);
+  pipWindow.document.addEventListener("keydown", spaceToAssist);
+  renderFeed(true);
   $("livePop").textContent = "⧉ Close pop-out";
   pipWindow.addEventListener("pagehide", () => {
-    home.prepend(panel);
+    copilotHome.prepend(copilotEl);
     pipWindow = null;
     $("livePop").textContent = "⧉ Pop out";
+    renderFeed(true);
   });
 });
 
@@ -726,6 +816,6 @@ $("runDebrief").addEventListener("click", async () => {
 if (FLOAT) document.body.classList.add("float");
 loadSetup();
 connectLive();
-renderHints();
+renderFeed(true);
 renderMock();
 showTab(FLOAT ? "live" : location.hash.slice(1) || "setup");

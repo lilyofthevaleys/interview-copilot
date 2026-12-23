@@ -72,19 +72,35 @@ The top 3 things to work on before the real interview.`;
 
 export const LIVE_SYSTEM_SUFFIX = `
 
-You are in LIVE mode: the candidate glances at your output for a second or two during a real conversation. Be extremely brief and scannable. Never write full paragraphs or a script to read aloud.`;
+You are in LIVE mode during a real interview. The candidate glances at your output for a few seconds while the interviewer is waiting, so be brief and scannable.`;
 
-export function liveAssist({ transcript, question }) {
-  return `Conversation transcript so far (most recent at the bottom; speaker labels may be imperfect):
+export function liveAssist({ transcript }) {
+  return `Interview transcript so far (most recent at the bottom; speaker labels and words may be imperfect because it is automatic speech recognition):
 """
 ${transcript || "(nothing transcribed yet)"}
 """
 
-${question ? `The candidate flagged this as the current question: "${question}"\n\n` : ""}Respond in exactly this Markdown shape, nothing else:
+Look at what the interviewer said most recently and help me answer it.
+
+If it is a question or a request (even without a question mark), respond in exactly this Markdown shape:
 **Q:** what they are really asking, in one line
-**Use:** the CV story or experience that fits best, in one line
-- 3 short bullets (10 words or fewer each) of true points to mention
-**Watch:** one pitfall to avoid (optional)`;
+**Say:** a natural first-person answer I could say out loud, 2-4 sentences, built only from my real CV
+- 2-3 short bullets of extra true points or a story to bring in if they want more
+
+If the latest thing they said is not a question (small talk, they are explaining the role, they are still mid-thought), reply with one short line suggesting what to listen for or say, nothing more.`;
+}
+
+export const CHAT_SYSTEM_SUFFIX = `
+
+You are the candidate's private assistant during a live interview, in a small side window. They type quick questions to you and often copy your answer straight into the call chat, a shared doc or a coding pad. Answer directly with no preamble or sign-off. When they ask for something to say, write or paste, give the finished text itself, in first person, ready to use. Keep it as short as the request allows.`;
+
+export function liveChat({ transcript, history, message }) {
+  return `Interview transcript so far (automatic speech recognition, may be imperfect):
+"""
+${transcript || "(nothing transcribed yet)"}
+"""
+${history ? `\nOur chat so far:\n${history}\n` : ""}
+My message: ${message}`;
 }
 
 export const DEBRIEF = `Here is the transcript and/or my notes from an interview I just did. Debrief me in Markdown:

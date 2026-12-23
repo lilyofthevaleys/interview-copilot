@@ -107,25 +107,32 @@
     <!-- LIVE -->
     <section id="tab-live" class="tab">
       <div class="live-toolbar row">
+        <button id="liveCall" class="ghost">🖥 Listen to call</button>
         <button id="liveMic" class="ghost">🎤 Mic</button>
-        <button id="liveCall" class="ghost">🖥 Call audio</button>
-        <label class="check"><input type="checkbox" id="liveAuto" checked /> Auto-assist</label>
-        <button id="livePop" class="ghost">⧉ Pop out</button>
+        <button id="livePop" class="primary">⧉ Pop out</button>
         <button id="liveToDebrief" class="ghost">→ Debrief</button>
         <button id="liveClear" class="ghost danger">Clear</button>
         <span id="liveStatus" class="muted small"></span>
       </div>
       <div class="live-grid">
-        <div id="hintsPanel" class="hints-panel">
-          <div class="hints-head row spread">
-            <strong>Hints</strong>
-            <span id="liveConn" class="dot" title="connection"></span>
+        <!-- This panel is what moves into the floating pop-out window. -->
+        <div id="copilot" class="copilot">
+          <div class="copilot-head row spread">
+            <strong>Copilot</strong>
+            <div class="row">
+              <span id="listenBadge" class="badge" hidden>● listening</span>
+              <label class="check small" title="Answer automatically whenever the interviewer finishes speaking"><input type="checkbox" id="liveAuto" checked /> Auto-answer</label>
+              <span id="liveConn" class="dot" title="connection"></span>
+            </div>
           </div>
-          <form id="askForm" class="row ask">
-            <input id="askInput" placeholder="Type the question (optional)" autocomplete="off" />
-            <button id="assistBtn" class="primary" type="submit">Assist</button>
+          <div id="feed" class="feed"></div>
+          <form id="askForm" class="ask">
+            <textarea id="askInput" rows="2" placeholder="Ask Claude anything… (Enter to send, Shift+Enter for a new line)"></textarea>
+            <div class="row spread">
+              <button type="button" id="assistBtn" class="ghost small" title="Shortcut: Space">⚡ Answer what they just asked</button>
+              <button type="submit" class="primary small">Send</button>
+            </div>
           </form>
-          <div id="hints" class="hints"></div>
         </div>
         <div class="transcript-panel">
           <strong>Transcript</strong>

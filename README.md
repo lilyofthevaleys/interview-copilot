@@ -45,11 +45,20 @@ Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
   set `DEEPGRAM_API_KEY`. In the share picker choose the meeting tab and tick
   **Share tab audio**. Desktop Chrome/Edge only. With both on, mic = "You" and
   call = "Interviewer".
-- **Assist**: tap it, press **Space**, or type the question and press Enter.
-  **Auto-assist** fires by itself when the other side asks something.
-- **⧉ Pop out**: opens the hints in a small floating window that stays on top
-  of your other windows (Chrome/Edge Document Picture-in-Picture). Other
-  browsers get a normal small window instead.
+- **Auto-answer** (on by default): whenever the interviewer finishes speaking,
+  an answer appears by itself: what they're asking, a 2-4 sentence answer you
+  can say, and extra points. Nothing to type. With mic only it reacts to things
+  that sound like questions, since it can't tell voices apart.
+- **Chat**: type anything to Claude in the box at the bottom ("make that
+  shorter", "write a one-line intro I can paste in chat", "what's a good
+  question to ask them?"). It sees the transcript and your CV.
+- **Copy**: every card has a Copy button. On auto answers it copies just the
+  ready-to-say answer.
+- **⚡ Answer what they just asked** (or **Space**): trigger an answer by hand.
+- **⧉ Pop out**: moves the whole copilot (answers, chat, copy) into a small
+  floating window that stays on top of your other windows, so you never switch
+  tabs. Chrome/Edge (Document Picture-in-Picture); other browsers get a normal
+  small window. It is a normal visible window.
 
 Live hints use `LIVE_MODEL` (defaults to `MODEL`) at low effort. Set
 `LIVE_MODEL=claude-sonnet-5-5` or `claude-haiku-5-5` for faster, cheaper hints.

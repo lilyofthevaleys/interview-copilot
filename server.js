@@ -18,7 +18,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import * as P from "./src/prompts.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(here, "data");
+const DATA_DIR = path.resolve(here, process.env.DATA_DIR || "data");
 const PROFILE_PATH = path.join(DATA_DIR, "profile.json");
 
 const PORT = Number(process.env.PORT ?? 3737);
@@ -254,11 +254,14 @@ app.post("/api/debrief", async (req, res) => {
 });
 
 // ---------- live session (shared by every device) ----------
+// One feed of items shared by the laptop, the pop-out window and the phone:
+//   kind "hint": an automatic answer to what the interviewer just asked
+//   kind "chat": something the candidate typed to Claude, with Claude's answer
 
 const live = {
   segments: [], // { id, speaker, text, at }
-  assists: [], // { id, question, text, done, error, at }
-  inflight: null, // AbortController of the running assist
+  items: [], // { id, kind, prompt, text, done, error, at }
+  hintAbort: null, // only the newest hint matters; chats are never cancelled
 };
 const liveClients = new Set();
 
@@ -272,50 +275,63 @@ function transcriptText(maxChars = 8000) {
   return text.length > maxChars ? "…" + text.slice(-maxChars) : text;
 }
 
-async function startAssist(question) {
+function chatHistory(maxItems = 6) {
+  return live.items
+    .filter((i) => i.kind === "chat" && i.done && !i.error)
+    .slice(-maxItems)
+    .map((i) => `Candidate asked: ${i.prompt}\nYou answered: ${i.text}`)
+    .join("\n\n");
+}
+
+async function runLiveItem(kind, prompt) {
   const profile = await loadProfile();
   if (!hasProfile(profile)) {
     broadcast({ type: "notice", text: "Add your CV and the job description in Setup first." });
     return;
   }
-  live.inflight?.abort();
   const ac = new AbortController();
-  live.inflight = ac;
-  const assist = { id: crypto.randomUUID(), question: question || "", text: "", done: false, at: Date.now() };
-  live.assists.unshift(assist);
-  live.assists.length = Math.min(live.assists.length, 20);
-  broadcast({ type: "assist", assist });
+  if (kind === "hint") {
+    live.hintAbort?.abort();
+    live.hintAbort = ac;
+  }
+  const item = { id: crypto.randomUUID(), kind, prompt, text: "", done: false, at: Date.now() };
+  const instructions =
+    kind === "hint"
+      ? P.liveAssist({ transcript: transcriptText() })
+      : P.liveChat({ transcript: transcriptText(), history: chatHistory(), message: prompt });
+  live.items.push(item);
+  if (live.items.length > 60) live.items.shift();
+  broadcast({ type: "item", item });
 
   let lastSent = 0;
   try {
     await runClaude({
       model: LIVE_MODEL,
-      system: P.SYSTEM + P.LIVE_SYSTEM_SUFFIX,
-      messages: [{ role: "user", content: [...contextBlocks(profile), { type: "text", text: P.liveAssist({ transcript: transcriptText(), question }) }] }],
+      system: P.SYSTEM + (kind === "hint" ? P.LIVE_SYSTEM_SUFFIX : P.CHAT_SYSTEM_SUFFIX),
+      messages: [{ role: "user", content: [...contextBlocks(profile), { type: "text", text: instructions }] }],
       effort: "low",
-      maxTokens: 2000,
+      maxTokens: kind === "hint" ? 2000 : 8000,
       signal: ac.signal,
       onText: (full) => {
-        assist.text = full;
+        item.text = full;
         const now = Date.now();
         if (now - lastSent > 80) {
           lastSent = now;
-          broadcast({ type: "assist", assist });
+          broadcast({ type: "item", item });
         }
       },
     });
   } catch (err) {
-    if (ac.signal.aborted) assist.error = "Superseded by a newer request.";
-    else assist.error = errorMessage(err);
+    item.error = ac.signal.aborted ? "Skipped: a newer question came in." : errorMessage(err);
   }
-  assist.done = true;
-  if (live.inflight === ac) live.inflight = null;
-  broadcast({ type: "assist", assist });
+  item.done = true;
+  if (live.hintAbort === ac) live.hintAbort = null;
+  broadcast({ type: "item", item });
 }
 
 function handleLive(ws) {
   liveClients.add(ws);
-  ws.send(JSON.stringify({ type: "state", segments: live.segments, assists: live.assists }));
+  ws.send(JSON.stringify({ type: "state", segments: live.segments, items: live.items }));
   ws.on("close", () => liveClients.delete(ws));
   ws.on("message", (raw) => {
     let msg;
@@ -338,13 +354,18 @@ function handleLive(ws) {
         broadcast({ type: "interim", speaker: String(msg.speaker || "Room").slice(0, 40), text: String(msg.text ?? "").slice(0, 2000) }, ws);
         break;
       case "assist":
-        startAssist(String(msg.question ?? "").slice(0, 1000));
+        runLiveItem("hint", "");
         break;
+      case "ask": {
+        const text = String(msg.text ?? "").trim().slice(0, 4000);
+        if (text) runLiveItem("chat", text);
+        break;
+      }
       case "clear":
-        live.inflight?.abort();
+        live.hintAbort?.abort();
         live.segments = [];
-        live.assists = [];
-        broadcast({ type: "state", segments: [], assists: [] });
+        live.items = [];
+        broadcast({ type: "state", segments: [], items: [] });
         break;
     }
   });
