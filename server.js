@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { WebSocketServer, WebSocket } from "ws";
+import QRCode from "qrcode";
 import * as P from "./src/prompts.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +26,10 @@ const PORT = Number(process.env.PORT ?? 3737);
 // 127.0.0.1 keeps the app on this machine only. Set HOST=0.0.0.0 to reach it from your phone.
 const HOST = process.env.HOST ?? "127.0.0.1";
 const LAN = HOST !== "127.0.0.1" && HOST !== "localhost";
+// TUNNEL=cloudflare gives the server a public https:// address (free Cloudflare quick
+// tunnel), so a phone can use it from anywhere and is allowed to use its microphone.
+const TUNNEL = (process.env.TUNNEL || "").toLowerCase();
+const CLOUDFLARED = process.env.CLOUDFLARED_BIN || (existsSync("/opt/homebrew/bin/cloudflared") ? "/opt/homebrew/bin/cloudflared" : "cloudflared");
 const MODEL = process.env.MODEL ?? "claude-opus-5-5";
 const LIVE_MODEL = process.env.LIVE_MODEL ?? MODEL;
 const DEEPGRAM_API_KEY = process.env.DEEPGRAM_API_KEY ?? "";
@@ -34,7 +39,7 @@ const WHISPER_BIN = process.env.WHISPER_BIN || (existsSync("/opt/homebrew/bin/wh
 const WHISPER_PORT = Number(process.env.WHISPER_PORT ?? 8178);
 const WHISPER_LANG = process.env.WHISPER_LANG || "auto";
 // The app spends your API credits, so anything reachable over the network needs a token.
-const ACCESS_TOKEN = process.env.ACCESS_TOKEN || (LAN ? crypto.randomBytes(12).toString("base64url") : "");
+const ACCESS_TOKEN = process.env.ACCESS_TOKEN || (LAN || TUNNEL ? crypto.randomBytes(12).toString("base64url") : "");
 
 const client = new Anthropic();
 
@@ -153,7 +158,22 @@ app.use("/vendor/marked.esm.js", (req, res) => res.sendFile(path.join(here, "nod
 app.use("/vendor/purify.es.mjs", (req, res) => res.sendFile(path.join(here, "node_modules/dompurify/dist/purify.es.mjs")));
 
 app.get("/api/config", (req, res) => {
-  res.json({ model: MODEL, liveModel: LIVE_MODEL, deepgram: Boolean(DEEPGRAM_API_KEY), whisper: whisper.ready, platform: process.platform });
+  res.json({ model: MODEL, liveModel: LIVE_MODEL, deepgram: Boolean(DEEPGRAM_API_KEY), whisper: whisper.ready, platform: process.platform, phoneUrl: phoneUrl() });
+});
+
+/** The best link for a phone: the public tunnel if running, else the Wi-Fi address. */
+function phoneUrl() {
+  const q = ACCESS_TOKEN ? `/?t=${encodeURIComponent(ACCESS_TOKEN)}#live` : "/#live";
+  if (tunnel.url) return tunnel.url + q;
+  if (!LAN) return "";
+  const ip = Object.values(os.networkInterfaces()).flat().find((n) => n?.family === "IPv4" && !n.internal)?.address;
+  return ip ? `${useTls ? "https" : "http"}://${ip}:${PORT}${q}` : "";
+}
+
+app.get("/api/phone-qr", async (req, res) => {
+  const url = phoneUrl();
+  if (!url) return res.status(404).json({ error: "Phone access is off. Set TUNNEL=cloudflare (or HOST=0.0.0.0) in .env and restart." });
+  res.json({ url, secure: url.startsWith("https://"), svg: await QRCode.toString(url, { type: "svg", margin: 1, color: { dark: "#0f1115", light: "#ffffff" } }) });
 });
 
 // "Open floating window": show the desktop overlay, starting it if it isn't running.
@@ -477,13 +497,42 @@ function startWhisper() {
   }, 500);
 }
 
+// ---------- Cloudflare quick tunnel (optional) ----------
+
+const tunnel = { url: "", proc: null };
+
+function startTunnel() {
+  if (TUNNEL !== "cloudflare") return;
+  const proc = spawn(CLOUDFLARED, ["tunnel", "--no-autoupdate", "--url", `http://localhost:${PORT}`], { stdio: ["ignore", "ignore", "pipe"] });
+  tunnel.proc = proc;
+  let buf = "";
+  proc.stderr.on("data", (d) => {
+    buf = (buf + d).slice(-4000);
+    const m = !tunnel.url && buf.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
+    if (m) {
+      tunnel.url = m[0];
+      console.log(`  📱 Phone (anywhere, HTTPS): ${phoneUrl()}`);
+      console.log("     Scan the QR code in Setup → Open on your phone. This address changes each restart.");
+    }
+  });
+  proc.on("error", (err) => console.log(`  Tunnel failed to start (${err.message}). Install it with: brew install cloudflared`));
+  proc.on("exit", (code) => {
+    tunnel.url = "";
+    if (code) console.log(`  Tunnel stopped (exit ${code}).`);
+  });
+}
+
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
     whisper.proc?.kill();
+    tunnel.proc?.kill();
     process.exit(0);
   });
 }
-process.on("exit", () => whisper.proc?.kill());
+process.on("exit", () => {
+  whisper.proc?.kill();
+  tunnel.proc?.kill();
+});
 
 // ---------- start ----------
 
@@ -523,11 +572,12 @@ server.listen(PORT, HOST, () => {
         if (n.family === "IPv4" && !n.internal) console.log(`  Phone (same Wi-Fi): ${scheme}://${n.address}:${PORT}${q}`);
       }
     }
-    if (!useTls) console.log("  Note: phone browsers only allow the microphone over HTTPS. See README → Phone.");
+    if (!useTls && TUNNEL !== "cloudflare") console.log("  Note: phone browsers only allow the microphone over HTTPS. Set TUNNEL=cloudflare in .env for that.");
   }
   if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
     console.log("  ⚠ ANTHROPIC_API_KEY is empty in .env. AI features will fail until you add it and restart.");
   }
   console.log(DEEPGRAM_API_KEY ? "  Call audio: Deepgram" : "  Call audio: local Whisper (free)");
   startWhisper();
+  startTunnel();
 });

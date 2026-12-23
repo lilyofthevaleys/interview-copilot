@@ -161,6 +161,23 @@ async function loadSetup() {
   }
 }
 
+// "📱 Open on your phone": QR code of the phone link (tunnel or Wi-Fi), on the computer only.
+async function loadPhoneCard(tries = 12) {
+  if (IS_MOBILE) return;
+  try {
+    const { url, secure, svg } = await api("/api/phone-qr");
+    $("phoneQr").innerHTML = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true } });
+    $("phoneLink").textContent = url;
+    $("phoneLink").href = url;
+    $("phoneNote").textContent = secure
+      ? "Works on Wi-Fi or mobile data, and the phone's microphone is allowed. The link changes each time the server restarts."
+      : "Same Wi-Fi only, and phone browsers block the microphone on http://. Set TUNNEL=cloudflare in .env for an https:// link.";
+    $("phoneCard").hidden = false;
+  } catch {
+    if (tries > 0) setTimeout(() => loadPhoneCard(tries - 1), 5000); // the tunnel takes a few seconds
+  }
+}
+
 $("cvFile").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -530,7 +547,7 @@ function onFinalSegment(speaker, text) {
   if (!autoBox.checked) return;
   // With call audio we know who the interviewer is: answer every turn they finish.
   // Mic-only can't tell voices apart, so only react to things that sound like questions.
-  const fromThem = callCapture ? speaker === "Interviewer" : speaker === "Room";
+  const fromThem = speaker !== "You";
   if (!fromThem) return;
   theirTurn += " " + text;
   clearTimeout(autoTimer);
@@ -557,38 +574,79 @@ $("liveMic").addEventListener("click", () => {
 
 listenBtn.addEventListener("click", () => toggleListening());
 
+const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
+let wakeLock = null;
+
+async function keepScreenOn(on) {
+  // Phones stop recording when the screen locks, so hold a wake lock while listening.
+  try {
+    if (on && "wakeLock" in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => (wakeLock = null));
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && callCapture) keepScreenOn(true);
+});
+
 async function toggleListening() {
   if (callCapture) return stopCall();
-  // Re-read config: local Whisper takes a few seconds to load after the server starts.
-  window.copilotConfig = await api("/api/config").catch(() => window.copilotConfig);
-  const cfg = window.copilotConfig || {};
-  const engine = cfg.deepgram ? "deepgram" : cfg.whisper ? "whisper" : null;
-  if (!engine) return toast("No call-audio transcriber: local Whisper isn't running and there's no DEEPGRAM_API_KEY. See README.", true);
-  if (!navigator.mediaDevices?.getDisplayMedia) return toast("This browser can't capture tab audio. Use desktop Chrome or Edge.", true);
+  // Phones and the room: the device microphone. Overlay: the Mac's system audio.
+  // Desktop browser: a shared tab's audio.
+  const useMic = !OVERLAY && (IS_MOBILE || !navigator.mediaDevices?.getDisplayMedia);
+  if (useMic && !window.isSecureContext) {
+    return showError("The microphone needs the https:// link. On your computer open Setup → 📱 Open on your phone and scan the QR code.");
+  }
+  // Create and start audio inside the tap itself; phones refuse to start it later.
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume().catch(() => {});
+  let media = null;
   try {
-    // Pick the meeting tab (or the whole screen) and tick "Share audio".
-    const media = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-    console.log(`[copilot] capture: ${media.getAudioTracks().length} audio track(s), state ${media.getAudioTracks()[0]?.readyState}`);
-    media.getVideoTracks().forEach((t) => t.stop());
-    const audio = media.getAudioTracks();
-    if (!audio.length) {
-      media.getTracks().forEach((t) => t.stop());
-      toast('No audio captured. Choose the meeting tab and tick "Share tab audio".', true);
-      return;
+    // Re-read config: local Whisper takes a few seconds to load after the server starts.
+    window.copilotConfig = await api("/api/config").catch(() => window.copilotConfig);
+    const cfg = window.copilotConfig || {};
+    const engine = cfg.whisper ? "whisper" : cfg.deepgram && !useMic ? "deepgram" : null;
+    if (!engine) throw new Error("No transcriber: local Whisper isn't running on the computer. See README → Local Whisper.");
+    if (useMic) {
+      media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } else {
+      // Overlay: granted automatically as system audio. Browser: pick the meeting tab and tick "Share tab audio".
+      media = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      media.getVideoTracks().forEach((t) => t.stop());
     }
-    const stopEngine = engine === "deepgram" ? startDeepgram(audio) : await startLocalWhisper(audio);
+    const audio = media.getAudioTracks();
+    console.log(`[copilot] capture (${useMic ? "mic" : "system/tab"}): ${audio.length} audio track(s), state ${audio[0]?.readyState}`);
+    if (!audio.length) throw new Error('No audio captured. Choose the meeting tab and tick "Share tab audio".');
+    if (audio[0].readyState === "ended") {
+      throw new Error(OVERLAY
+        ? "No system audio. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then restart the overlay."
+        : "The audio stopped immediately. Try again.");
+    }
+    const speaker = useMic ? "Room" : "Interviewer";
+    const stopEngine = engine === "deepgram" ? startDeepgram(audio) : await startLocalWhisper(audio, ctx, speaker);
+    const stream = media;
     callCapture = {
       engine,
+      source: useMic ? "mic" : OVERLAY ? "system" : "tab",
       stop() {
         stopEngine();
-        media.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((t) => t.stop());
+        if (ctx.state !== "closed") ctx.close();
       },
     };
     audio[0].addEventListener("ended", stopCall);
+    keepScreenOn(true);
     updateLiveStatus();
   } catch (err) {
     console.log(`[copilot] listen failed: ${err.name}: ${err.message}`);
-    if (err.name !== "NotAllowedError") showError(err.message);
+    media?.getTracks().forEach((t) => t.stop());
+    if (ctx.state !== "closed") ctx.close();
+    if (err.name === "NotAllowedError") showError(useMic ? "Microphone access was blocked. Allow it for this site in your browser settings, then tap Listen again." : "Sharing was cancelled.");
+    else showError(err.message);
   }
 }
 
@@ -626,22 +684,56 @@ function startDeepgram(audio) {
 }
 
 /**
- * Local Whisper: resample the call audio to 16 kHz, cut it into utterances with a
+ * Local Whisper: resample the audio to 16 kHz, cut it into utterances with a
  * simple energy-based voice detector, and send each one to the server as WAV.
  */
-async function startLocalWhisper(audio) {
+async function startLocalWhisper(audio, ctx, speaker = "Interviewer") {
   const RATE = 16000;
-  const ctx = new AudioContext({ sampleRate: RATE });
-  const tapCode = `class Tap extends AudioWorkletProcessor {
-    process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
-  }
-  registerProcessor("tap", Tap);`;
-  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([tapCode], { type: "application/javascript" })));
   const src = ctx.createMediaStreamSource(new MediaStream(audio));
-  const tap = new AudioWorkletNode(ctx, "tap");
   const mute = ctx.createGain();
-  mute.gain.value = 0; // keep the graph running without playing the audio twice
-  src.connect(tap).connect(mute).connect(ctx.destination);
+  mute.gain.value = 0; // keep the graph running without playing the audio back
+
+  // Downsample from the device rate (usually 44.1 or 48 kHz) by averaging.
+  const ratio = ctx.sampleRate / RATE;
+  let rsBuf = new Float32Array(0);
+  let rsPos = 0;
+  const resample = (input) => {
+    if (Math.abs(ratio - 1) < 1e-6) return input;
+    const buf = new Float32Array(rsBuf.length + input.length);
+    buf.set(rsBuf);
+    buf.set(input, rsBuf.length);
+    const out = new Float32Array(Math.floor((buf.length - rsPos) / ratio));
+    let n = 0;
+    let pos = rsPos;
+    while (pos + ratio <= buf.length && n < out.length) {
+      const a = Math.floor(pos);
+      const b = Math.max(a + 1, Math.floor(pos + ratio));
+      let sum = 0;
+      for (let k = a; k < b; k++) sum += buf[k];
+      out[n++] = sum / (b - a);
+      pos += ratio;
+    }
+    const keep = Math.floor(pos);
+    rsBuf = buf.slice(keep);
+    rsPos = pos - keep;
+    return out.subarray(0, n);
+  };
+
+  let node;
+  let onSamples = () => {};
+  if (ctx.audioWorklet && window.AudioWorkletNode) {
+    const tapCode = `class Tap extends AudioWorkletProcessor {
+      process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+    }
+    registerProcessor("tap", Tap);`;
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([tapCode], { type: "application/javascript" })));
+    node = new AudioWorkletNode(ctx, "tap");
+    node.port.onmessage = ({ data }) => onSamples(resample(data));
+  } else {
+    node = ctx.createScriptProcessor(4096, 1, 1); // older Safari
+    node.onaudioprocess = (e) => onSamples(resample(e.inputBuffer.getChannelData(0).slice(0)));
+  }
+  src.connect(node).connect(mute).connect(ctx.destination);
 
   const FRAME = 480; // 30 ms
   const END_SILENCE = 700; // ms of quiet that ends an utterance
@@ -677,8 +769,8 @@ async function startLocalWhisper(audio) {
         });
         const json = await res.json();
         if (!res.ok) throw new Error(json.error || res.statusText);
-        liveSend({ type: "interim", speaker: "Interviewer", text: "" });
-        if (json.text) onFinalSegment("Interviewer", json.text);
+        liveSend({ type: "interim", speaker, text: "" });
+        if (json.text) onFinalSegment(speaker, json.text);
         if (OVERLAY) console.log(`[copilot] heard: ${json.text || "(nothing)"}`);
       } catch (err) {
         toast(err.message, true);
@@ -686,7 +778,7 @@ async function startLocalWhisper(audio) {
     });
   };
 
-  tap.port.onmessage = ({ data }) => {
+  onSamples = (data) => {
     const merged = new Float32Array(pending.length + data.length);
     merged.set(pending);
     merged.set(data, pending.length);
@@ -706,7 +798,7 @@ async function startLocalWhisper(audio) {
           quietMs = 0;
           chunks = preroll.splice(0);
           voiced = FRAME;
-          liveSend({ type: "interim", speaker: "Interviewer", text: "🎙 …" });
+          liveSend({ type: "interim", speaker, text: "🎙 …" });
         }
         continue;
       }
@@ -727,9 +819,8 @@ async function startLocalWhisper(audio) {
 
   return () => {
     if (chunks.length) flush();
-    tap.port.onmessage = null;
+    onSamples = () => {};
     src.disconnect();
-    ctx.close();
   };
 }
 
@@ -762,13 +853,14 @@ function stopCall() {
   const capture = callCapture;
   callCapture = null;
   capture.stop();
+  keepScreenOn(false);
   updateLiveStatus();
 }
 
 function updateLiveStatus() {
   const parts = [];
   if (liveRec?.active) parts.push(callCapture ? "mic = You" : "mic listening");
-  if (callCapture) parts.push(`call audio = Interviewer (${callCapture.engine === "whisper" ? "local Whisper" : "Deepgram"})`);
+  if (callCapture) parts.push(`${callCapture.source === "mic" ? "microphone" : "call audio"} (${callCapture.engine === "whisper" ? "local Whisper" : "Deepgram"})`);
   $("liveStatus").textContent = parts.join(" · ");
   listenBtn.textContent = callCapture ? "🎧 Listening" : "🎧 Listen";
   listenBtn.classList.toggle("on", Boolean(callCapture));
@@ -873,6 +965,7 @@ $("runDebrief").addEventListener("click", async () => {
 if (FLOAT) document.body.classList.add("float");
 if (OVERLAY) document.body.classList.add("overlay");
 loadSetup();
+loadPhoneCard();
 connectLive();
 renderFeed(true);
 renderMock();

@@ -75,7 +75,7 @@ export const LIVE_SYSTEM_SUFFIX = `
 You are in LIVE mode during a real interview. The candidate glances at your output for a few seconds while the interviewer is waiting, so be brief and scannable.`;
 
 export function liveAssist({ transcript, turn }) {
-  return `Interview transcript so far (automatic speech recognition of the other side of the call, most recent at the bottom; words may be imperfect):
+  return `Interview transcript so far (automatic speech recognition, most recent at the bottom; words may be imperfect). It may come from one microphone in the room, so it can contain both the interviewer and me, with no reliable speaker labels:
 """
 ${transcript || "(nothing transcribed yet)"}
 """
@@ -87,7 +87,7 @@ ${turn || "(see the end of the transcript)"}
 
 Decide whether what they just said asks me something I should answer: a question, or a request such as "tell me about…", "walk me through…", "describe…", even without a question mark.
 
-If it does NOT (small talk I can handle myself, them explaining the role or the company, a statement, an unfinished thought, or audio that isn't the interview, like a video playing), reply with exactly: NONE
+If it does NOT (small talk I can handle myself, them explaining the role or the company, a statement, an unfinished thought, me answering or talking about my own experience, or audio that isn't the interview, like a video playing), reply with exactly: NONE
 
 If it does, reply in exactly this Markdown shape and nothing else:
 **Answer:** a natural first-person answer I can say out loud right now, 2-4 sentences, built only from my real CV. For a factual or technical question, give the correct answer directly.

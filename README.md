@@ -121,29 +121,39 @@ To use the bigger model, download it the same way and set
 the audio into utterances (about 0.7 s of silence ends one), so text appears
 shortly after the interviewer stops talking, not word by word.
 
-## Phone
+## Phone (use it with just your phone)
 
-The live session is shared by every device connected to the server, so your
-laptop can listen to the call while your phone shows the hints and has a big
-Assist button.
+Your computer runs the server (Claude key, Whisper); the phone does everything
+else. Good for in-person interviews: the phone's microphone hears the room,
+transcribes each sentence and, when you're asked a question, shows a
+ready-to-say answer by itself. Your own answers are skipped.
 
-1. In `.env` set `HOST=0.0.0.0` (optionally set a fixed `ACCESS_TOKEN`).
-2. `npm start` prints a "Phone (same Wi-Fi)" link ending in `?t=...`. Open it on
-   your phone. The token protects your API credits; don't share the link.
-3. Add it to your home screen for a full-screen app feel.
+1. In `.env` set `ACCESS_TOKEN` to a long random string and `TUNNEL=cloudflare`
+   (`brew install cloudflared` first). Restart with `npm start`.
+2. On the computer, open **Setup → 📱 Open on your phone** and scan the QR code.
+   The link is `https://…trycloudflare.com`, works on Wi-Fi or mobile data, and
+   changes every restart. The token in it protects your API credits; don't
+   share it.
+3. On the phone open **Live** and tap **🎧 Listen**. Allow the microphone. The
+   screen stays on while listening (phones stop recording when locked).
+   **Share → Add to Home Screen** makes it feel like an app.
 
-**Phone microphone**: mobile browsers only allow the mic over HTTPS. Over plain
-HTTP the phone works as a viewer and Assist remote, which is the recommended
-setup. To use the phone's own mic, create a local certificate with
-[mkcert](https://github.com/FiloSottile/mkcert):
+Why the tunnel: phone browsers only allow the microphone on `https://` pages.
+The free Cloudflare quick tunnel provides that with no setup on the phone; audio
+and answers pass through Cloudflare on the way to your computer.
+
+Without a tunnel: `HOST=0.0.0.0` makes it reachable on the same Wi-Fi at
+`http://<computer-ip>:3737`. The phone can then see the live feed and chat, but
+can't use its microphone. For a mic over Wi-Fi without Cloudflare, use a local
+certificate with [mkcert](https://github.com/FiloSottile/mkcert):
 
 ```bash
 brew install mkcert && mkcert -install
-mkdir -p certs && mkcert -key-file certs/key.pem -cert-file certs/cert.pem <your-laptop-LAN-IP> localhost
+mkdir -p certs && mkcert -key-file certs/key.pem -cert-file certs/cert.pem <your-computer-LAN-IP> localhost
 ```
 
 then set `HTTPS_KEY=./certs/key.pem` and `HTTPS_CERT=./certs/cert.pem` in `.env`,
-and install mkcert's root CA on the phone (see the mkcert README) so it trusts it.
+and install mkcert's root CA on the phone (see the mkcert README).
 
 ## Costs
 
@@ -156,6 +166,8 @@ declined request is retried on another model instead of failing.
 ## Privacy
 
 - Server binds to `127.0.0.1` by default: nothing else on your network can reach it.
+  `HOST=0.0.0.0` opens it to your Wi-Fi and `TUNNEL=cloudflare` to the internet;
+  both require the access token on every request.
 - Your profile lives in `data/` (git-ignored). Transcripts stay in memory until
   you clear them or stop the server.
 - Data leaves your machine only when sent to the Claude API (and Deepgram, if
