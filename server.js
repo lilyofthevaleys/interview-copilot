@@ -9,7 +9,8 @@ import https from "node:https";
 import os from "node:os";
 import crypto from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
@@ -27,6 +28,11 @@ const LAN = HOST !== "127.0.0.1" && HOST !== "localhost";
 const MODEL = process.env.MODEL ?? "claude-opus-5-5";
 const LIVE_MODEL = process.env.LIVE_MODEL ?? MODEL;
 const DEEPGRAM_API_KEY = process.env.DEEPGRAM_API_KEY ?? "";
+// Free local transcription with whisper.cpp. Used for call audio when there is no Deepgram key.
+const WHISPER_MODEL = path.resolve(here, process.env.WHISPER_MODEL || "models/ggml-base.en.bin");
+const WHISPER_BIN = process.env.WHISPER_BIN || (existsSync("/opt/homebrew/bin/whisper-server") ? "/opt/homebrew/bin/whisper-server" : "whisper-server");
+const WHISPER_PORT = Number(process.env.WHISPER_PORT ?? 8178);
+const WHISPER_LANG = process.env.WHISPER_LANG || "auto";
 // The app spends your API credits, so anything reachable over the network needs a token.
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || (LAN ? crypto.randomBytes(12).toString("base64url") : "");
 
@@ -146,8 +152,35 @@ app.use("/vendor/marked.esm.js", (req, res) => res.sendFile(path.join(here, "nod
 app.use("/vendor/purify.es.mjs", (req, res) => res.sendFile(path.join(here, "node_modules/dompurify/dist/purify.es.mjs")));
 
 app.get("/api/config", (req, res) => {
-  res.json({ model: MODEL, liveModel: LIVE_MODEL, deepgram: Boolean(DEEPGRAM_API_KEY) });
+  res.json({ model: MODEL, liveModel: LIVE_MODEL, deepgram: Boolean(DEEPGRAM_API_KEY), whisper: whisper.ready });
 });
+
+// One utterance of 16 kHz mono WAV in, text out, via the local whisper-server.
+app.post("/api/transcribe", express.raw({ type: "audio/wav", limit: "25mb" }), async (req, res) => {
+  if (!whisper.ready) return res.status(503).json({ error: "Local Whisper isn't running. See README → Local Whisper." });
+  try {
+    const form = new FormData();
+    form.append("file", new Blob([req.body], { type: "audio/wav" }), "utterance.wav");
+    form.append("response_format", "json");
+    form.append("temperature", "0.0");
+    const lang = String(req.query.lang || "").slice(0, 5);
+    if (lang) form.append("language", lang);
+    const r = await fetch(`http://127.0.0.1:${WHISPER_PORT}/inference`, { method: "POST", body: form });
+    if (!r.ok) throw new Error(`whisper-server ${r.status}`);
+    const { text = "" } = await r.json();
+    res.json({ text: cleanWhisper(text) });
+  } catch (err) {
+    res.status(502).json({ error: `Local transcription failed: ${err.message}` });
+  }
+});
+
+/** Whisper invents "[BLANK_AUDIO]", "(music)" or "Thank you." on silence; drop those. */
+function cleanWhisper(text) {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t || /^[\[(].*[\])]$/.test(t)) return "";
+  if (/^(thank you\.?|thanks for watching!?|you|\.+)$/i.test(t)) return "";
+  return t.replace(/\[[A-Z_ ]+\]/g, "").trim();
+}
 
 app.get("/api/profile", async (req, res) => {
   const { cvPdfBase64, ...rest } = await loadProfile();
@@ -353,6 +386,47 @@ function handleTranscribe(ws, url) {
   });
 }
 
+// ---------- local Whisper (whisper.cpp) ----------
+
+const whisper = { ready: false, proc: null };
+
+function startWhisper() {
+  if (process.env.WHISPER === "off") return;
+  if (!existsSync(WHISPER_MODEL)) {
+    console.log(`  Local Whisper is off: no model at ${path.relative(here, WHISPER_MODEL)} (see README → Local Whisper).`);
+    return;
+  }
+  const args = ["-m", WHISPER_MODEL, "--host", "127.0.0.1", "--port", String(WHISPER_PORT), "-l", WHISPER_LANG, "-nt", "-t", String(Math.max(2, Math.min(8, os.cpus().length - 2)))];
+  const proc = spawn(WHISPER_BIN, args, { stdio: ["ignore", "ignore", "pipe"] });
+  whisper.proc = proc;
+  let log = "";
+  proc.stderr.on("data", (d) => (log = (log + d).slice(-2000)));
+  proc.on("error", (err) => console.log(`  Local Whisper failed to start (${err.message}). Install it with: brew install whisper.cpp`));
+  proc.on("exit", (code) => {
+    if (whisper.ready || code) console.log(`  Local Whisper stopped (exit ${code}).${code ? "\n" + log.trim().split("\n").slice(-5).join("\n") : ""}`);
+    whisper.ready = false;
+  });
+  // Poll until the model has loaded.
+  const started = Date.now();
+  const poll = setInterval(async () => {
+    if (proc.exitCode !== null) return clearInterval(poll);
+    try {
+      await fetch(`http://127.0.0.1:${WHISPER_PORT}/`);
+      clearInterval(poll);
+      whisper.ready = true;
+      console.log(`  Local Whisper ready (${path.basename(WHISPER_MODEL)}, loaded in ${((Date.now() - started) / 1000).toFixed(1)}s).`);
+    } catch {}
+  }, 500);
+}
+
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    whisper.proc?.kill();
+    process.exit(0);
+  });
+}
+process.on("exit", () => whisper.proc?.kill());
+
 // ---------- start ----------
 
 const tlsKey = process.env.HTTPS_KEY;
@@ -388,6 +462,9 @@ server.listen(PORT, HOST, () => {
     }
     if (!useTls) console.log("  Note: phone browsers only allow the microphone over HTTPS. See README → Phone.");
   }
-  if (!DEEPGRAM_API_KEY) console.log("  Call-audio transcription is off (no DEEPGRAM_API_KEY). Mic mode still works.");
-  console.log("");
+  if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
+    console.log("  ⚠ ANTHROPIC_API_KEY is empty in .env. AI features will fail until you add it and restart.");
+  }
+  console.log(DEEPGRAM_API_KEY ? "  Call audio: Deepgram" : "  Call audio: local Whisper (free)");
+  startWhisper();
 });

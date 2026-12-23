@@ -152,7 +152,7 @@ async function loadSetup() {
     $("removePdf").hidden = !profile.hasPdf;
     $("configInfo").textContent =
       `Model: ${config.model}` + (config.liveModel !== config.model ? ` (live: ${config.liveModel})` : "") +
-      ` · Call-audio transcription: ${config.deepgram ? "on" : "off (add DEEPGRAM_API_KEY)"}`;
+      ` · Call audio: ${config.deepgram ? "Deepgram" : config.whisper ? "local Whisper (free)" : "local Whisper loading or not installed"}`;
     window.copilotConfig = config;
     return profile;
   } catch (err) {
@@ -451,7 +451,11 @@ $("liveMic").addEventListener("click", () => {
 
 $("liveCall").addEventListener("click", async () => {
   if (callCapture) return stopCall();
-  if (!window.copilotConfig?.deepgram) return toast("Call audio needs DEEPGRAM_API_KEY in .env. Mic mode works without it.", true);
+  // Re-read config: local Whisper takes a few seconds to load after the server starts.
+  window.copilotConfig = await api("/api/config").catch(() => window.copilotConfig);
+  const cfg = window.copilotConfig || {};
+  const engine = cfg.deepgram ? "deepgram" : cfg.whisper ? "whisper" : null;
+  if (!engine) return toast("No call-audio transcriber: local Whisper isn't running and there's no DEEPGRAM_API_KEY. See README.", true);
   if (!navigator.mediaDevices?.getDisplayMedia) return toast("This browser can't capture tab audio. Use desktop Chrome or Edge.", true);
   try {
     // Pick the meeting tab (or the whole screen) and tick "Share audio".
@@ -459,27 +463,19 @@ $("liveCall").addEventListener("click", async () => {
     media.getVideoTracks().forEach((t) => t.stop());
     const audio = media.getAudioTracks();
     if (!audio.length) {
+      media.getTracks().forEach((t) => t.stop());
       toast('No audio captured. Choose the meeting tab and tick "Share tab audio".', true);
       return;
     }
-    const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const lang = $("lang").value.split("-")[0];
-    const ws = new WebSocket(`${scheme}://${location.host}/ws/transcribe?t=${encodeURIComponent(TOKEN)}&lang=${lang}`);
-    ws.binaryType = "arraybuffer";
-    const recorder = new MediaRecorder(new MediaStream(audio), { mimeType: "audio/webm;codecs=opus" });
-    recorder.ondataavailable = (e) => e.data.size && ws.readyState === WebSocket.OPEN && ws.send(e.data);
-    ws.onopen = () => recorder.start(250);
-    ws.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
-      if (msg.type === "error") toast(msg.message, true);
-      else if (msg.type === "transcript") {
-        if (msg.isFinal) onFinalSegment("Interviewer", msg.text);
-        else liveSend({ type: "interim", speaker: "Interviewer", text: msg.text });
-      }
+    const stopEngine = engine === "deepgram" ? startDeepgram(audio) : await startLocalWhisper(audio);
+    callCapture = {
+      engine,
+      stop() {
+        stopEngine();
+        media.getTracks().forEach((t) => t.stop());
+      },
     };
-    ws.onclose = () => callCapture && stopCall();
     audio[0].addEventListener("ended", stopCall);
-    callCapture = { stream: media, recorder, ws };
     $("liveCall").classList.add("on");
     updateLiveStatus();
   } catch (err) {
@@ -487,13 +483,165 @@ $("liveCall").addEventListener("click", async () => {
   }
 });
 
+function startDeepgram(audio) {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const lang = $("lang").value.split("-")[0];
+  const ws = new WebSocket(`${scheme}://${location.host}/ws/transcribe?t=${encodeURIComponent(TOKEN)}&lang=${lang}`);
+  ws.binaryType = "arraybuffer";
+  const recorder = new MediaRecorder(new MediaStream(audio), { mimeType: "audio/webm;codecs=opus" });
+  recorder.ondataavailable = (e) => e.data.size && ws.readyState === WebSocket.OPEN && ws.send(e.data);
+  ws.onopen = () => recorder.start(250);
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === "error") toast(msg.message, true);
+    else if (msg.type === "transcript") {
+      if (msg.isFinal) onFinalSegment("Interviewer", msg.text);
+      else liveSend({ type: "interim", speaker: "Interviewer", text: msg.text });
+    }
+  };
+  ws.onclose = () => callCapture && stopCall();
+  return () => {
+    if (recorder.state !== "inactive") recorder.stop();
+    ws.close();
+  };
+}
+
+/**
+ * Local Whisper: resample the call audio to 16 kHz, cut it into utterances with a
+ * simple energy-based voice detector, and send each one to the server as WAV.
+ */
+async function startLocalWhisper(audio) {
+  const RATE = 16000;
+  const ctx = new AudioContext({ sampleRate: RATE });
+  const tapCode = `class Tap extends AudioWorkletProcessor {
+    process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+  }
+  registerProcessor("tap", Tap);`;
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([tapCode], { type: "application/javascript" })));
+  const src = ctx.createMediaStreamSource(new MediaStream(audio));
+  const tap = new AudioWorkletNode(ctx, "tap");
+  const mute = ctx.createGain();
+  mute.gain.value = 0; // keep the graph running without playing the audio twice
+  src.connect(tap).connect(mute).connect(ctx.destination);
+
+  const FRAME = 480; // 30 ms
+  const END_SILENCE = 700; // ms of quiet that ends an utterance
+  const MAX_LEN = 15 * RATE; // cut long monologues every 15 s
+  const MIN_SPEECH = 0.4 * RATE;
+  const PREROLL = 10; // frames (300 ms) kept from before speech starts
+
+  let pending = new Float32Array(0);
+  let noise = 0.003;
+  let speaking = false;
+  let quietMs = 0;
+  let voiced = 0;
+  let chunks = [];
+  const preroll = [];
+  let queue = Promise.resolve();
+
+  const flush = () => {
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const samples = new Float32Array(total);
+    let o = 0;
+    for (const c of chunks) samples.set(c, (o += c.length) - c.length);
+    chunks = [];
+    if (voiced < MIN_SPEECH) return;
+    voiced = 0;
+    const wav = encodeWav(samples, RATE);
+    const lang = $("lang").value.split("-")[0];
+    queue = queue.then(async () => {
+      try {
+        const res = await fetch(`/api/transcribe?lang=${lang}`, {
+          method: "POST",
+          headers: { "Content-Type": "audio/wav", "x-access-token": TOKEN },
+          body: wav,
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || res.statusText);
+        liveSend({ type: "interim", speaker: "Interviewer", text: "" });
+        if (json.text) onFinalSegment("Interviewer", json.text);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+  };
+
+  tap.port.onmessage = ({ data }) => {
+    const merged = new Float32Array(pending.length + data.length);
+    merged.set(pending);
+    merged.set(data, pending.length);
+    let i = 0;
+    for (; i + FRAME <= merged.length; i += FRAME) {
+      const frame = merged.slice(i, i + FRAME);
+      let sum = 0;
+      for (const v of frame) sum += v * v;
+      const rms = Math.sqrt(sum / FRAME);
+      const loud = rms > Math.max(0.006, noise * 3);
+      if (!speaking) {
+        noise = noise * 0.95 + rms * 0.05; // track the background level while quiet
+        preroll.push(frame);
+        if (preroll.length > PREROLL) preroll.shift();
+        if (loud) {
+          speaking = true;
+          quietMs = 0;
+          chunks = preroll.splice(0);
+          voiced = FRAME;
+          liveSend({ type: "interim", speaker: "Interviewer", text: "🎙 …" });
+        }
+        continue;
+      }
+      chunks.push(frame);
+      if (loud) {
+        quietMs = 0;
+        voiced += FRAME;
+      } else quietMs += 30;
+      const len = chunks.length * FRAME;
+      if (quietMs >= END_SILENCE || len >= MAX_LEN) {
+        speaking = quietMs < END_SILENCE; // a 15 s cut continues straight into the next utterance
+        quietMs = 0;
+        flush();
+      }
+    }
+    pending = merged.slice(i);
+  };
+
+  return () => {
+    if (chunks.length) flush();
+    tap.port.onmessage = null;
+    src.disconnect();
+    ctx.close();
+  };
+}
+
+function encodeWav(samples, rate) {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF");
+  v.setUint32(4, 36 + samples.length * 2, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); // PCM
+  v.setUint16(22, 1, true); // mono
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  str(36, "data");
+  v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const x = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
 function stopCall() {
   if (!callCapture) return;
-  const { stream, recorder, ws } = callCapture;
+  const capture = callCapture;
   callCapture = null;
-  if (recorder.state !== "inactive") recorder.stop();
-  stream.getTracks().forEach((t) => t.stop());
-  ws.close();
+  capture.stop();
   $("liveCall").classList.remove("on");
   updateLiveStatus();
 }
@@ -501,7 +649,7 @@ function stopCall() {
 function updateLiveStatus() {
   const parts = [];
   if (liveRec?.active) parts.push(callCapture ? "mic = You" : "mic listening");
-  if (callCapture) parts.push("call audio = Interviewer");
+  if (callCapture) parts.push(`call audio = Interviewer (${callCapture.engine === "whisper" ? "local Whisper" : "Deepgram"})`);
   $("liveStatus").textContent = parts.join(" · ");
 }
 

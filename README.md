@@ -39,10 +39,11 @@ Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
 - **🎤 Mic**: browser speech recognition (Chrome, Edge, Safari). Free. If you
   use speakers instead of headphones it hears both sides, labelled "Room".
 - **🖥 Call audio**: captures the meeting tab's audio (Google Meet, Zoom web,
-  Teams web) and transcribes it with [Deepgram](https://console.deepgram.com),
-  labelled "Interviewer". Needs `DEEPGRAM_API_KEY`. In the share picker choose
-  the meeting tab and tick **Share tab audio**. Desktop Chrome/Edge only.
-  With both on, mic = "You" and call = "Interviewer".
+  Teams web), labelled "Interviewer". Transcribed for free on your Mac with
+  local Whisper (below), or with [Deepgram](https://console.deepgram.com) if you
+  set `DEEPGRAM_API_KEY`. In the share picker choose the meeting tab and tick
+  **Share tab audio**. Desktop Chrome/Edge only. With both on, mic = "You" and
+  call = "Interviewer".
 - **Assist**: tap it, press **Space**, or type the question and press Enter.
   **Auto-assist** fires by itself when the other side asks something.
 - **⧉ Pop out**: opens the hints in a small floating window that stays on top
@@ -51,6 +52,30 @@ Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
 
 Live hints use `LIVE_MODEL` (defaults to `MODEL`) at low effort. Set
 `LIVE_MODEL=claude-sonnet-5-5` or `claude-haiku-5-5` for faster, cheaper hints.
+
+## Local Whisper (free call-audio transcription)
+
+The server starts [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for you
+if it finds a model. One-time setup:
+
+```bash
+brew install whisper.cpp
+mkdir -p models
+curl -L -o models/ggml-base.en.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+```
+
+Measured on an Apple Silicon Mac, per spoken sentence:
+
+| Model | Speed | Notes |
+|---|---|---|
+| `ggml-base.en.bin` (140 MB, default) | ~0.25 s | English only |
+| `ggml-large-v3-turbo-q5_0.bin` (550 MB) | ~2 s | More robust to accents and noise; ~100 languages incl. Bahasa Indonesia |
+
+To use the bigger model, download it the same way and set
+`WHISPER_MODEL=models/ggml-large-v3-turbo-q5_0.bin` in `.env`. The browser cuts
+the audio into utterances (about 0.7 s of silence ends one), so text appears
+shortly after the interviewer stops talking, not word by word.
 
 ## Phone
 
@@ -90,7 +115,7 @@ declined request is retried on another model instead of failing.
 - Your profile lives in `data/` (git-ignored). Transcripts stay in memory until
   you clear them or stop the server.
 - Data leaves your machine only when sent to the Claude API (and Deepgram, if
-  you use call audio).
+  you set a key). Local Whisper never leaves your Mac.
 
 ## Project layout
 
