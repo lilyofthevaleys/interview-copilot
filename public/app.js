@@ -344,7 +344,7 @@ function liveSend(msg) {
 
 function connectLive() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${scheme}://${location.host}/ws/live?t=${encodeURIComponent(TOKEN)}`);
+  const ws = new WebSocket(`${scheme}://${location.host}/ws/live?t=${encodeURIComponent(TOKEN)}${OVERLAY ? "&overlay=1" : ""}`);
   live.ws = ws;
   ws.onopen = () => liveConn.classList.add("ok");
   ws.onclose = () => {
@@ -372,7 +372,10 @@ function connectLive() {
       if (isNew) live.order.push(msg.item.id);
       live.items.set(msg.item.id, msg.item);
       renderFeed(isNew);
-    } else if (msg.type === "notice") toast(msg.text, true);
+    } else if (msg.type === "notice") {
+      if (FLOAT) showError(msg.text);
+      else toast(msg.text, true);
+    } else if (msg.type === "overlay-show") window.copilotOverlay?.show();
   };
 }
 
@@ -797,6 +800,16 @@ let pipWindow = null;
 const copilotHome = copilotEl.parentElement;
 
 $("livePop").addEventListener("click", async () => {
+  // On a Mac, the floating window is the desktop overlay: show it (or start it).
+  if (window.copilotConfig?.platform === "darwin") {
+    try {
+      const r = await api("/api/overlay", {});
+      toast(r.started ? "Starting the floating window… (a few seconds)" : "Floating window is open (top-right of your screen).");
+    } catch (err) {
+      toast(err.message, true);
+    }
+    return;
+  }
   if (pipWindow) return pipWindow.close();
   if (!("documentPictureInPicture" in window)) {
     toast("Always-on-top pop-out needs Chrome or Edge. Opening a normal small window instead.");

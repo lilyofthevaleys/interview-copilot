@@ -10,7 +10,7 @@
 // interviewer's questions automatically. It reuses a server that is already running, or starts one itself.
 // This is an ordinary visible window: it does NOT hide from screen sharing.
 
-const { app, BrowserWindow, globalShortcut, screen, Tray, Menu, nativeImage, shell, session } = require("electron");
+const { app, BrowserWindow, globalShortcut, screen, Tray, Menu, nativeImage, shell, session, ipcMain } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -101,7 +101,7 @@ function createWindow() {
     alwaysOnTop: true,
     backgroundColor: "#0f1115",
     title: "Interview Copilot",
-    webPreferences: { contextIsolation: true, sandbox: true },
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, "preload.cjs") },
   });
   // Float above full-screen apps (e.g. full-screen YouTube) and follow you across Spaces.
   win.setAlwaysOnTop(true, "screen-saver");
@@ -149,15 +149,17 @@ function focusInput() {
   win?.webContents.executeJavaScript(`document.getElementById("askInput")?.focus()`).catch(() => {});
 }
 
+function showOverlay() {
+  console.log("overlay: show");
+  if (!win) createWindow();
+  win.show();
+  win.focus();
+  focusInput();
+}
+
 function toggle() {
-  if (!win) return createWindow();
-  if (win.isVisible() && win.isFocused()) {
-    win.hide();
-  } else {
-    win.show();
-    win.focus();
-    focusInput();
-  }
+  if (win && win.isVisible() && win.isFocused()) win.hide();
+  else showOverlay();
 }
 
 function buildTray() {
@@ -175,7 +177,8 @@ function buildTray() {
   });
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: `Show / hide  (${TOGGLE_KEY.replace("CommandOrControl", "⌘")})`, click: toggle },
+      { label: "Show floating window", click: showOverlay },
+      { label: `Show / hide  (${TOGGLE_KEY.replace("CommandOrControl", "⌘").replace("Shift", "⇧").replace(/\+/g, "")})`, click: toggle },
       { label: "Open full app in browser", click: () => shell.openExternal(`http://localhost:${PORT}/${token ? `?t=${token}` : ""}#live`) },
       { type: "separator" },
       { label: "See-through when idle", enabled: false },
@@ -199,6 +202,7 @@ app.whenReady().then(async () => {
     return;
   }
   grantSystemAudio();
+  ipcMain.on("overlay:show", showOverlay);
   createWindow();
   buildTray();
   if (!globalShortcut.register(TOGGLE_KEY, toggle)) console.warn(`Shortcut ${TOGGLE_KEY} is taken by another app. Set OVERLAY_SHORTCUT in .env.`);
@@ -207,6 +211,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => (quitting = true));
+app.on("activate", showOverlay);
 app.on("window-all-closed", (e) => e.preventDefault()); // stay in the menu bar; quit from the tray
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();

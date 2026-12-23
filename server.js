@@ -147,12 +147,26 @@ app.use("/api", (req, res, next) => {
   res.status(401).json({ error: "Missing or wrong access token. Open the link the server printed (it ends in ?t=...)." });
 });
 
-app.use(express.static(path.join(here, "public")));
+// no-cache: the browser re-checks each load, so it never shows an old version of the app.
+app.use(express.static(path.join(here, "public"), { setHeaders: (res) => res.setHeader("Cache-Control", "no-cache") }));
 app.use("/vendor/marked.esm.js", (req, res) => res.sendFile(path.join(here, "node_modules/marked/lib/marked.esm.js")));
 app.use("/vendor/purify.es.mjs", (req, res) => res.sendFile(path.join(here, "node_modules/dompurify/dist/purify.es.mjs")));
 
 app.get("/api/config", (req, res) => {
-  res.json({ model: MODEL, liveModel: LIVE_MODEL, deepgram: Boolean(DEEPGRAM_API_KEY), whisper: whisper.ready });
+  res.json({ model: MODEL, liveModel: LIVE_MODEL, deepgram: Boolean(DEEPGRAM_API_KEY), whisper: whisper.ready, platform: process.platform });
+});
+
+// "Open floating window": show the desktop overlay, starting it if it isn't running.
+app.post("/api/overlay", (req, res) => {
+  const overlays = [...liveClients].filter((ws) => ws.isOverlay && ws.readyState === WebSocket.OPEN);
+  if (overlays.length) {
+    for (const ws of overlays) ws.send(JSON.stringify({ type: "overlay-show" }));
+    return res.json({ ok: true, started: false });
+  }
+  const child = spawn(process.execPath, [path.join(here, "desktop", "launch.cjs")], { cwd: here, detached: true, stdio: "ignore" });
+  child.on("error", () => {});
+  child.unref();
+  res.json({ ok: true, started: true });
 });
 
 // One utterance of 16 kHz mono WAV in, text out, via the local whisper-server.
@@ -488,7 +502,12 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
-  if (url.pathname === "/ws/live") wss.handleUpgrade(req, socket, head, handleLive);
+  if (url.pathname === "/ws/live") {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.isOverlay = url.searchParams.get("overlay") === "1";
+      handleLive(ws);
+    });
+  }
   else if (url.pathname === "/ws/transcribe") wss.handleUpgrade(req, socket, head, (ws) => handleTranscribe(ws, url));
   else socket.destroy();
 });

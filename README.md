@@ -55,10 +55,9 @@ Open the link it prints (http://localhost:3737), fill in **Setup**, and go.
 - **Copy**: every card has a Copy button. On auto answers it copies just the
   ready-to-say answer.
 - **Space**: force an answer to whatever was just said.
-- **⧉ Pop out**: moves the whole copilot (answers, chat, copy) into a small
-  floating window that stays on top of your other windows, so you never switch
-  tabs. Chrome/Edge (Document Picture-in-Picture); other browsers get a normal
-  small window. It is a normal visible window.
+- **⧉ Open floating window**: on a Mac, shows the desktop overlay (below),
+  starting it if needed. On other systems it moves the copilot into Chrome/Edge's
+  always-on-top pop-out window instead.
 
 Live hints use `LIVE_MODEL` (defaults to `MODEL`) at low effort. Set
 `LIVE_MODEL=claude-sonnet-5-5` or `claude-haiku-5-5` for faster, cheaper hints.
@@ -71,6 +70,9 @@ or your meeting app, and fades when the mouse isn't over it.
 ```bash
 npm run overlay
 ```
+
+Or click **⧉ Open floating window** in the web app's Live tab: it brings the
+overlay back if it's hidden, or starts it if it isn't running.
 
 - **Hands-free:** it starts listening to your Mac's audio as soon as it opens
   (what you hear, i.e. the other side of the call; your own mic isn't
